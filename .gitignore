@@ -1,0 +1,15 @@
+out/
+build/
+.cache/
+firmware/
+*.ipsw
+*.mbn
+*.bin
+*.fw
+*.img
+*.dmg
+*.macho
+*.trustcache
+*.adt
+__pycache__/
+*.pyc

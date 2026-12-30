@@ -1,0 +1,138 @@
+# Board description of the HUAWEI MateBook E Go (gkx5x / GK-X5X, SC8180XP).
+#
+# Phase 1 iPadOS 17.7.11 (21H461, iPad7,1) bring-up scaffold derived from
+# hacksynth/UniXNU-planck (HUAWEI MateBook E 2019, SDM850).
+#
+# NOTE: owned_memory_size and PANIC_LOG_ADDRESS MUST be verified against the
+# actual GK-X5X UEFI memory map on first boot before enabling persistent writes.
+
+[board]
+name = "gkx5x"
+soc = "SC8180XP"
+description = "HUAWEI MateBook E Go (GK-X5X, Snapdragon 8cx Gen 2 / SC8180XP)"
+
+[ipsw]
+url = "https://updates.cdn-apple.com/2025SpringFCS/fullrestores/122-77166/DCA6CFE8-90E9-4B92-880D-3DE171798E40/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw"
+product = "iPad7,1"
+version = "17.7.11"
+build = "21H461"
+device_class = "j120ap"
+chip_id = 0x8011
+board_id = 12
+fetch = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustCache"]
+
+[kernel]
+defconfig = "gkx5x_defconfig"
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "build-arm-driver.py ArmDTPlatform",
+  "build-arm-driver.py ArmCpu",
+  "build-arm-driver.py SoftwareAES",
+  "build-software-aes-bindings.py",
+  "build-libpthread-kernel.py",
+  # Phase 2: port build-gkx5x-shim.py (USB-C xHCI @ 0x0a600000 / 0x0a800000)
+  # Phase 2: port build-gkx5x-display.py (GOP framebuffer + panel orientation)
+  # Phase 3: port build-gkx5x-adreno685.py (GPU @ 0x02c00000, GMU @ 0x02c6a000)
+]
+
+[kernel.prelink]
+tool = "kits/XnuPrelink/emit_prelink.py"
+kernel = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
+kernelcache_sha256 = "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7"
+slide = "-0x1000000"
+early_security_init = "com.apple.driver.AppleMobileFileIntegrity=0xfffffff005ab4ae0"
+roots = [
+  "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib",
+  "com.apple.driver.AppleARMPlatform",
+  "com.apple.driver.AppleARMWatchdogTimer",
+  "com.apple.driver.AppleAudioClockLibs",
+  "com.apple.driver.AppleEffaceableStorage",
+  "com.apple.driver.AppleIISController",
+  "com.apple.driver.AppleM2ScalerCSCDriver",
+  "com.apple.driver.AppleMobileFileIntegrity",
+  "com.apple.driver.ApplePMGR",
+  "com.apple.driver.IODARTFamily",
+  "com.apple.filesystems.apfs",
+  "com.apple.iokit.CoreAnalyticsFamily",
+  "com.apple.iokit.IOAVFamily",
+  "com.apple.iokit.IOAudio2Family",
+  "com.apple.iokit.IOCECFamily",
+  "com.apple.iokit.IOCryptoAcceleratorFamily",
+  "com.apple.iokit.IOGPUFamily",
+  "com.apple.iokit.IOHDCPFamily",
+  "com.apple.iokit.IOMobileGraphicsFamily",
+  "com.apple.iokit.IOReportFamily",
+  "com.apple.iokit.IOSlowAdaptiveClockingFamily",
+  "com.apple.iokit.IOStorageFamily",
+  "com.apple.iokit.IOSurface",
+  "com.apple.kec.Libm",
+  "com.apple.kec.corecrypto",
+  "com.apple.kext.AppleMatch",
+  "com.apple.kext.CoreTrust",
+  "com.apple.security.AppleImage4",
+  "com.apple.security.sandbox",
+  "com.apple.iokit.IOHIDFamily",
+  "com.apple.iokit.IOHIDEventDriver",
+]
+
+[payload]
+title = "gkx5x iPadOS 17.7.11 (Phase 1 First-Boot / USB-C SSD)"
+dram_size = "0x200000000"
+panic_screen = true
+kernel_args = [
+  "debug=0x14e",
+  "kt_fixed_zones=120",
+  "armcpu-timer-intid=19",
+  "sched_preemption_disable_debug_mode=0",
+  "interrupt-masked-debug-mode=0",
+  "validation_disables=0x11040",
+  "cpus=8",
+  "pcpu=0xf0",
+  "-v",
+  "offline-apfs-load=1",
+  "-apfs_shared_datavolume",
+  "offline-mobile-graphics-load=1",
+  "offline-mobile-graphics-client=1",
+  "offline-legacy-register=1",
+  "offline-legacy-gop=1",
+  "offline-legacy-unit-scale=2",
+  "offline-legacy-pm=1",
+  "offline-legacy-validate=1",
+  "offline-legacy-transfer=1",
+  "offline-legacy-cpu-present=1",
+  "offline-legacy-phase=4",
+  "vsync=60",
+  "aks=1",
+  "aks-sls=3",
+  "no-lc=1",
+  "disable-watchdogd=1",
+  "staged-apps=1",
+  "smp=1",
+  "armcpu-self-ipi=1",
+]
+
+# 21H461 base OS text_fixups + sRGB/BGRA8 display format policy (from UniXNU-planck)
+text_fixups = [
+  "dyld_shared_cache_arm64.15,421e8bc,28ad1bb0008544f9,c0035fd6008544f9",
+  "dyld_shared_cache_arm64.13,1b05bec,44008052,24008052",
+  "dyld_shared_cache_arm64.13,1b05b08,44008052,24008052",
+  "BTAudioHALPlugin,38bec,ffc300d1f44f01a9,000080d2c0035fd6",
+  "dyld_shared_cache_arm64.31,40c448,4001899ac2fc1736e7ffff17,4001899ae8ffff17e7ffff17",
+  "dyld_shared_cache_arm64.03,27cfe84,f39c35f060423839c0010034,f39c35f07f423839c0010034",
+  "dyld_shared_cache_arm64.03,27cfebc,e8079f1a68423839e80740f9,e8079f1a7f423839e80740f9",
+  "dyld_shared_cache_arm64.03,272df00,08a2359000813039e00313aa,08a235901f813039e00313aa",
+  "dyld_shared_cache_arm64.03,272dea4,08a2359000412539e00313aa,08a235901f412539e00313aa",
+  "dyld_shared_cache_arm64.03,28d6ae4,490932b028013b39fd7bc1a8,490932b03f013b39fd7bc1a8",
+  "dyld_shared_cache_arm64.03,28d7b7c,4809329000813b39fd7bc1a8,480932901f813b39fd7bc1a8",
+  "dyld_shared_cache_arm64.03,28d7ce0,2900805209c12339c0035fd6,290080521fc12339c0035fd6",
+  "dyld_shared_cache_arm64.03,28aa528,68825f38a800003480a745f9,3b000014a800003480a745f9",
+]
+
+[payload.adt]
+tool = "scripts/make-gkx5x-adt.py"
+ipad_identity = true
+# Placeholder from planck (8 GiB); update after first-boot UEFI memmap survey!
+owned_memory_size = "0x17c800000"
+cpu_regs = "0,0x100,0x200,0x300,0x400,0x500,0x600,0x700"
+psci_method = "smc"

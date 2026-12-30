@@ -1,0 +1,10 @@
+# Proprietary vendor firmware inputs for HUAWEI MateBook E Go (GK-X5X / SC8180XP).
+# Do NOT commit any of these binaries to Git. Keep them in .cache/firmware/ or local GKX5X_FW_DIR.
+
+# Qualcomm Adreno 685 signed ZAP shader (extracted from local Windows DriverStore:
+# C:\Windows\System32\DriverStore\FileRepository\qcdx8180.inf_arm64_*\qcdxkmsuc8180.mbn, 14240 bytes)
+qcom/sc8180x/HUAWEI/GK-X5X/qcdxkmsuc8180.mbn
+
+# Qualcomm Adreno 6xx GMU & SQE microcode (from linux-firmware, needed in Phase 3 GPU bring-up)
+qcom/a640_gmu.bin
+qcom/a630_sqe.fw
