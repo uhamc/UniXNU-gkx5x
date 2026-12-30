@@ -88,6 +88,25 @@ LogPrint (
 }
 
 STATIC
+VOID
+CleanDcacheRange (
+  IN UINT64  Base,
+  IN UINTN   Len
+  )
+{
+  UINT64  Cur = Base & ~63ULL;
+  UINT64  End = Base + Len;
+
+  __asm__ volatile ("dsb sy" ::: "memory");
+  while (Cur < End) {
+    __asm__ volatile ("dc civac, %0" :: "r" (Cur) : "memory");
+    Cur += 64;
+  }
+
+  __asm__ volatile ("dsb sy" ::: "memory");
+}
+
+STATIC
 CONST CHAR8 *
 MemTypeName (
   IN UINT32  Type
@@ -555,24 +574,22 @@ GkX5xProbeEntry (
       HighestEnd
       );
 
-    LogPrint (FALSE, "\r\n--- All regions >= 16 MiB (any type) ---\r\n");
+    LogPrint (FALSE, "\r\n--- All memory map descriptors ---\r\n");
     for (Idx = 0; Idx < Count; Idx++) {
       EFI_MEMORY_DESCRIPTOR  *D     = (EFI_MEMORY_DESCRIPTOR *)(MapBuf + Idx * DescSize);
       UINT64                 Bytes  = LShiftU64 (D->NumberOfPages, 12);
       UINT64                 End    = D->PhysicalStart + Bytes;
 
-      if (Bytes >= (16ULL << 20)) {
-        LogPrint (
-          FALSE,
-          "  T%02u %-12a 0x%09lx..0x%09lx (%lu MiB) attr=0x%lx\r\n",
-          D->Type,
-          MemTypeName (D->Type),
-          (UINT64)D->PhysicalStart,
-          End,
-          (UINT64)(Bytes >> 20),
-          (UINT64)D->Attribute
-          );
-      }
+      LogPrint (
+        FALSE,
+        "  T%02u %-12a 0x%09lx..0x%09lx (%lu KiB) attr=0x%lx\r\n",
+        D->Type,
+        MemTypeName (D->Type),
+        (UINT64)D->PhysicalStart,
+        End,
+        (UINT64)(Bytes >> 10),
+        (UINT64)D->Attribute
+        );
 
       if ((WcFbBase == 0) && (D->Type == EfiReservedMemoryType) && (D->Attribute == EFI_MEMORY_WC) && (Bytes >= 0xFA0000ULL)) {
         WcFbBase = (UINT64)D->PhysicalStart;
@@ -599,11 +616,11 @@ GkX5xProbeEntry (
   }
 
   if (WcFbBase != 0) {
-    LogPrint (TRUE, "Press [F] to test direct paint on WC FB (0x%lx, %lu MiB)\r\n", WcFbBase, (UINT64)(WcFbSize >> 20));
+    LogPrint (TRUE, "WC FB detected: 0x%lx (%lu MiB)\r\n", WcFbBase, (UINT64)(WcFbSize >> 20));
   }
 
-  LogPrint (TRUE, "\r\nPress [U] or [Enter] to launch UniXNU-safe.efi\r\n");
-  LogPrint (TRUE, "Press [R] to reboot, [S] to power off.\r\n");
+  LogPrint (TRUE, "\r\n[F] Red FB test  [B] Blt refresh  [M] Dump MDP regs\r\n");
+  LogPrint (TRUE, "[U] UniXNU       [R] Reboot       [S] Shutdown\r\n");
 
   if (gST->ConIn == NULL) {
     LogPrint (TRUE, "ConIn is NULL; halting.\r\n");
@@ -634,29 +651,87 @@ GkX5xProbeEntry (
       }
     } else if ((Key.UnicodeChar == L'f') || (Key.UnicodeChar == L'F')) {
       if (WcFbBase != 0) {
-        volatile UINT32  *Fb = (volatile UINT32 *)(UINTN)WcFbBase;
+        volatile UINT32  *Fb0 = (volatile UINT32 *)(UINTN)WcFbBase;
+        volatile UINT32  *FbM = (volatile UINT32 *)(UINTN)(WcFbBase + 0x400000ULL);
         UINT32           X;
         UINT32           Y;
 
         LogPrint (
           TRUE,
-          "WC FB 0x%lx words: %08x %08x %08x %08x\r\n",
-          WcFbBase,
-          Fb[0],
-          Fb[1],
-          Fb[2],
-          Fb[3]
+          "WC FB +0: %08x %08x %08x %08x | +4M: %08x %08x %08x %08x\r\n",
+          Fb0[0], Fb0[1], Fb0[2], Fb0[3],
+          FbM[0], FbM[1], FbM[2], FbM[3]
           );
-        for (Y = 0; Y < 64; Y++) {
+        for (Y = 0; Y < 400; Y++) {
           for (X = 0; X < 1600; X++) {
-            Fb[(UINTN)Y * 1600 + X] = 0x00FF0000U;
+            FbM[(UINTN)Y * 1600 + X] = 0x00FF0000U;
           }
         }
 
-        __asm__ volatile ("dsb sy" ::: "memory");
-        LogPrint (TRUE, "Painted 64x1600 RED at 0x%lx - note which screen edge turned red!\r\n", WcFbBase);
+        CleanDcacheRange (WcFbBase + 0x400000ULL, 400U * 1600U * 4U);
+        LogPrint (TRUE, "Painted 400x1600 RED at 0x%lx (+4MiB)!\r\n", WcFbBase + 0x400000ULL);
+        if ((LoadedImage != NULL) && (LoadedImage->DeviceHandle != NULL)) {
+          SaveProbeLog (LoadedImage->DeviceHandle, &SavedBytes);
+        }
       } else {
         LogPrint (TRUE, "No WC Reserved FB >= 15 MiB found.\r\n");
+      }
+    } else if ((Key.UnicodeChar == L'b') || (Key.UnicodeChar == L'B')) {
+      if (Gop != NULL) {
+        EFI_GRAPHICS_OUTPUT_BLT_PIXEL  White = { 0xFF, 0xFF, 0xFF, 0x00 };
+        EFI_STATUS                     Bst;
+
+        Bst = Gop->Blt (Gop, &White, EfiBltVideoFill, 0, 0, 0, 0, 16, 16, 0);
+        LogPrint (TRUE, "Gop->Blt 16x16 white at (0,0): %r\r\n", Bst);
+      } else {
+        LogPrint (TRUE, "Gop is NULL.\r\n");
+      }
+    } else if ((Key.UnicodeChar == L'm') || (Key.UnicodeChar == L'M')) {
+      STATIC CONST UINT32  kPipeOffs[8] = {
+        0x4000, 0x6000, 0x8000, 0xA000,
+        0x24000, 0x26000, 0x28000, 0x2A000
+      };
+      STATIC CONST CHAR8   *kPipeNames[8] = {
+        "VIG0", "VIG1", "VIG2", "VIG3",
+        "DMA0", "DMA1", "DMA2", "DMA3"
+      };
+      UINT32  MdssVer = *(volatile UINT32 *)(UINTN)0x0AE00000ULL;
+      UINT32  MdpVer  = *(volatile UINT32 *)(UINTN)0x0AE01000ULL;
+      UINT32  I;
+
+      LogPrint (TRUE, "\r\n--- MDSS/MDP Probe (0x0AE00000) ---\r\n");
+      LogPrint (TRUE, "MDSS_HW_VER=0x%08x  MDP_HW_VER=0x%08x\r\n", MdssVer, MdpVer);
+      for (I = 0; I < 6; I++) {
+        UINTN   Ctl    = (UINTN)(0x0AE02000ULL + I * 0x200ULL);
+        UINT32  Layer0 = *(volatile UINT32 *)(Ctl + 0x00);
+        UINT32  Top    = *(volatile UINT32 *)(Ctl + 0x14);
+        UINT32  Active = *(volatile UINT32 *)(Ctl + 0x18);
+
+        if ((Layer0 != 0) || (Top != 0) || (Active != 0)) {
+          LogPrint (TRUE, "  CTL_%u: LAYER0=0x%08x TOP=0x%08x ACTIVE=0x%08x\r\n", I, Layer0, Top, Active);
+        }
+      }
+
+      for (I = 0; I < 8; I++) {
+        UINTN   Pipe   = (UINTN)(0x0AE01000ULL + kPipeOffs[I]);
+        UINT32  SrcSz  = *(volatile UINT32 *)(Pipe + 0x00);
+        UINT32  OutSz  = *(volatile UINT32 *)(Pipe + 0x0C);
+        UINT32  Addr0  = *(volatile UINT32 *)(Pipe + 0x14);
+        UINT32  Stride = *(volatile UINT32 *)(Pipe + 0x24);
+        UINT32  Fmt    = *(volatile UINT32 *)(Pipe + 0x30);
+
+        if ((Addr0 != 0) || (SrcSz != 0)) {
+          LogPrint (
+            TRUE,
+            "  %a: SRC=0x%08x OUT=0x%08x ADDR0=0x%08x STR=%u FMT=0x%08x\r\n",
+            kPipeNames[I], SrcSz, OutSz, Addr0, Stride, Fmt
+            );
+        }
+      }
+
+      if ((LoadedImage != NULL) && (LoadedImage->DeviceHandle != NULL)) {
+        Status = SaveProbeLog (LoadedImage->DeviceHandle, &SavedBytes);
+        LogPrint (TRUE, "Updated PROBE.TXT (%u bytes, %r)\r\n", (UINT32)SavedBytes, Status);
       }
     } else if ((Key.UnicodeChar == L'r') || (Key.UnicodeChar == L'R')) {
       gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
