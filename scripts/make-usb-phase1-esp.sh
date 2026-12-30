@@ -145,17 +145,17 @@ EOF
 if [[ -n "${ESP_IMG}" ]]; then
   rm -f "${ESP_IMG}"
   python3 -c 'import sys; open(sys.argv[1], "wb").truncate(510 * 1024 * 1024)' "${ESP_IMG}"
-  if command -v newfs_msdos >/dev/null 2>&1; then
-    newfs_msdos -F 32 -v UNIXNU -b 4096 "${ESP_IMG}" >/dev/null
+  if command -v mformat >/dev/null 2>&1; then
+    mformat -i "${ESP_IMG}" -F -v UNIXNU ::
   elif command -v mkfs.fat >/dev/null 2>&1; then
     mkfs.fat -F 32 -n UNIXNU "${ESP_IMG}" >/dev/null
   else
-    echo "Neither newfs_msdos nor mkfs.fat found" >&2
+    echo "Neither mformat (mtools) nor mkfs.fat found" >&2
     exit 1
   fi
   mcopy -s -i "${ESP_IMG}" "${OUT_DIR}/EFI" ::/
   echo "Created FAT32 ESP image: ${ESP_IMG}"
-  mdir -i "${ESP_IMG}" ::/EFI/UniXNU ::/EFI/UniXNU/Payloads
+  mdir -i "${ESP_IMG}" ::/EFI/BOOT ::/EFI/UniXNU ::/EFI/UniXNU/Drivers ::/EFI/UniXNU/Payloads
 fi
 
 echo "Phase 1 ESP tree ready at: ${OUT_DIR}"
