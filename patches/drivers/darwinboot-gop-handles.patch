@@ -1,8 +1,8 @@
 diff --git a/DarwinBootPkg/Driver/DarwinBoot.c b/DarwinBootPkg/Driver/DarwinBoot.c
-index 0d76d14..807bad4 100644
+index 0d76d14..0c6a904 100644
 --- a/DarwinBootPkg/Driver/DarwinBoot.c
 +++ b/DarwinBootPkg/Driver/DarwinBoot.c
-@@ -68,19 +68,131 @@ STATIC UINT64 U64 (CONST VOID *P) { return ReadUnaligned64 ((CONST UINT64 *)P);
+@@ -68,19 +68,116 @@ STATIC UINT64 U64 (CONST VOID *P) { return ReadUnaligned64 ((CONST UINT64 *)P);
  
  STATIC
  EFI_STATUS
@@ -84,42 +84,27 @@ index 0d76d14..807bad4 100644
 +
 +  FreePool (Handles);
 +
-+  // Qualcomm SC8180X/GK-X5X exposes FB=0 on both GOP handles while leaving the
-+  // continuous splash framebuffer mapped as EfiReservedMemoryType + WC (>= 0xFA0000).
++  // Qualcomm SC8180X/GK-X5X exposes FB=0 on both GOP handles while MDP DPU 5.1
++  // (MDSS 0x0AE00000) actively scans out VIG0/VIG1 from continuous Video-Mode
++  // framebuffer (e.g. 0x80600000, 1600x2560, stride 6400).
 +  if (SawSplashGop) {
-+    UINTN   MapSize     = 0;
-+    UINTN   MapKey      = 0;
-+    UINTN   DescSize    = 0;
-+    UINT32  DescVersion = 0;
-+    UINT8   *MapBuf     = NULL;
++    UINT32  MdssVer = *(volatile UINT32 *)(UINTN)0x0AE00000ULL;
++    if ((MdssVer >> 16) == 0x5001U) {
++      UINT32  SrcSz  = *(volatile UINT32 *)(UINTN)0x0AE05000ULL;
++      UINT32  Addr0  = *(volatile UINT32 *)(UINTN)0x0AE05014ULL;
++      UINT32  Stride = *(volatile UINT32 *)(UINTN)0x0AE05024ULL;
++      UINT32  Height = (SrcSz >> 16) & 0xFFFFU;
++      UINT32  Width  = Stride / 4U;
 +
-+    Status = gBS->GetMemoryMap (&MapSize, NULL, &MapKey, &DescSize, &DescVersion);
-+    if ((Status == EFI_BUFFER_TOO_SMALL) && (DescSize >= sizeof (EFI_MEMORY_DESCRIPTOR))) {
-+      MapSize += DescSize * 8 + 4096;
-+      MapBuf   = AllocatePool (MapSize);
-+      if (MapBuf != NULL) {
-+        if (!EFI_ERROR (gBS->GetMemoryMap (&MapSize, (EFI_MEMORY_DESCRIPTOR *)MapBuf, &MapKey, &DescSize, &DescVersion))) {
-+          UINTN  Offset;
-+
-+          for (Offset = 0; Offset + DescSize <= MapSize; Offset += DescSize) {
-+            EFI_MEMORY_DESCRIPTOR  *Desc  = (EFI_MEMORY_DESCRIPTOR *)(MapBuf + Offset);
-+            UINT64                 Bytes  = LShiftU64 (Desc->NumberOfPages, 12);
-+
-+            if ((Desc->Type == EfiReservedMemoryType) && (Desc->Attribute == EFI_MEMORY_WC) && (Bytes >= 0xFA0000ULL)) {
-+              Video[0] = Desc->PhysicalStart;
-+              Video[1] = 1;
-+              Video[2] = 1600 * 4;
-+              Video[3] = 1600;
-+              Video[4] = 2560;
-+              Video[5] = 32;
-+              FreePool (MapBuf);
-+              Print (L"DARWINBOOT: using WC splash FB 0x%lx 1600x2560 row=6400\n", Video[0]);
-+              return EFI_SUCCESS;
-+            }
-+          }
-+        }
-+
-+        FreePool (MapBuf);
++      if ((Addr0 != 0) && ((Addr0 & 3U) == 0) && (Width == 1600U) && (Height == 2560U)) {
++        Video[0] = (UINT64)Addr0;
++        Video[1] = 1;
++        Video[2] = (UINT64)Stride;
++        Video[3] = (UINT64)Width;
++        Video[4] = (UINT64)Height;
++        Video[5] = 32;
++        Print (L"DARWINBOOT: using live MDP VIG0 FB 0x%lx %lux%lu row=%lu\n", Video[0], Video[3], Video[4], Video[2]);
++        return EFI_SUCCESS;
 +      }
 +    }
 +  }
@@ -143,7 +128,7 @@ index 0d76d14..807bad4 100644
  }
  
  STATIC
-@@ -119,9 +231,49 @@ ReadFile (
+@@ -119,9 +216,49 @@ ReadFile (
    *Size = (UINTN)Info->FileSize;
    *Data = AllocatePool (*Size);
    if (*Data == NULL) { Status = EFI_OUT_OF_RESOURCES; goto Done; }
@@ -196,7 +181,7 @@ index 0d76d14..807bad4 100644
  Done:
    if (Info != NULL) { FreePool (Info); }
    File->Close (File);
-@@ -505,8 +657,7 @@ DiagDraw (CONST CHAR16 *Text, UINTN Row)
+@@ -505,8 +642,7 @@ DiagDraw (CONST CHAR16 *Text, UINTN Row)
    UINT64                       Glyph, Data;
    CHAR16                       Ch;
  
@@ -206,7 +191,7 @@ index 0d76d14..807bad4 100644
    Cell = 6 * Scale;
    Line = 14 * Scale;
    Y = Video[4] / 4 + Row * Line;
-@@ -1007,6 +1158,11 @@ Boot (
+@@ -1007,6 +1143,11 @@ Boot (
  
    (VOID)This;
    if ((Request == NULL) || (Request->Volume == NULL) || (Request->KernelPath == NULL)) { return EFI_INVALID_PARAMETER; }
@@ -218,7 +203,7 @@ index 0d76d14..807bad4 100644
    if ((Request->KextCount != 0) || (Request->DeviceTree != NULL) || (Request->DeviceTreeSize != 0) ||
        (DarwinCurrentEl () != 4)) {
      Print (L"DARWINBOOT: unsupported inputs or exception level; firmware retained\n");
-@@ -1050,6 +1206,7 @@ Boot (
+@@ -1050,6 +1191,7 @@ Boot (
    if (EFI_ERROR (Status)) { goto Fail; }
    Status = ParseKernel (Image, ImageSize, &Kernel);
    if (EFI_ERROR (Status)) { goto Fail; }
@@ -226,7 +211,7 @@ index 0d76d14..807bad4 100644
    Length = StrSize (Request->KernelPath);
    TreePath = AllocatePool (Length + 11 * sizeof (CHAR16));
    if (TreePath == NULL) { Status = EFI_OUT_OF_RESOURCES; goto Fail; }
-@@ -1134,6 +1291,7 @@ Boot (
+@@ -1134,6 +1276,7 @@ Boot (
    }
    Status = ReadBootVideo (Video);
    if (EFI_ERROR (Status)) { goto Fail; }
@@ -234,7 +219,33 @@ index 0d76d14..807bad4 100644
    RamdiskBytes = ALIGN_VALUE (KeepPacked ? Request->RamdiskSize : RamdiskExpandedSize, EFI_PAGE_SIZE);
    if (ExcludedOffset == MAX_UINTN) {
      Status = AllocateWindow (&Kernel, WindowSize, &Address);
-@@ -1432,8 +1590,14 @@ Boot (
+@@ -1417,6 +1560,25 @@ Boot (
+     }
+     Status = gBS->ExitBootServices (mImage, Key);
+     if (!EFI_ERROR (Status)) {
++      // Paint a bright 120x120 green marker in the center of the live MDP FB
++      // and clean D-cache (FB is WB-mapped in UEFI) to confirm ExitBootServices succeeded.
++      if ((Video[0] != 0) && (Video[3] >= 200) && (Video[4] >= 200) && (Video[2] >= Video[3] * 4)) {
++        UINTN  RowPx = (UINTN)(Video[2] / 4);
++        UINTN  Y0    = (UINTN)(Video[4] / 2) - 60;
++        UINTN  X0    = (UINTN)(Video[3] / 2) - 60;
++        UINTN  Y;
++        UINTN  X;
++        volatile UINT32  *Fb = (volatile UINT32 *)(UINTN)Video[0];
++
++        for (Y = Y0; Y < Y0 + 120; Y++) {
++          for (X = X0; X < X0 + 120; X++) {
++            Fb[Y * RowPx + X] = 0xFF00FF00U;
++          }
++        }
++
++        DarwinFlush (Video[0] + (UINT64)Y0 * Video[2], 120ULL * Video[2]);
++      }
++
+       if (Excluded == NULL) {
+         DarwinEnter (ArgsAddress, Address + Kernel.Entry - Kernel.Base, Address, WindowSize, Video[0], Video[2] * Video[4]);
+         CpuDeadLoop ();
+@@ -1432,8 +1594,14 @@ Boot (
        DarwinEnter (ArgsAddress, Address + Kernel.Entry - Kernel.Base, Address, HeadSize, Video[0], Video[2] * Video[4]);
        CpuDeadLoop ();
      }
@@ -250,7 +261,7 @@ index 0d76d14..807bad4 100644
    CpuDeadLoop ();
    return EFI_ABORTED;
  Fail:
-@@ -1447,6 +1611,8 @@ Fail:
+@@ -1447,6 +1615,8 @@ Fail:
    if (Map != NULL) { FreePool (Map); }
    if (Address != 0) { gBS->FreePages (Address, EFI_SIZE_TO_PAGES (Allocated)); }
    Print (L"DARWINBOOT: boot refused: %r; firmware retained\n", Status);

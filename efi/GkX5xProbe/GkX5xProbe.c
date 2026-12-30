@@ -650,15 +650,19 @@ GkX5xProbeEntry (
         LogPrint (TRUE, "No DeviceHandle for launch.\r\n");
       }
     } else if ((Key.UnicodeChar == L'f') || (Key.UnicodeChar == L'F')) {
-      if (WcFbBase != 0) {
-        volatile UINT32  *Fb0 = (volatile UINT32 *)(UINTN)WcFbBase;
-        volatile UINT32  *FbM = (volatile UINT32 *)(UINTN)(WcFbBase + 0x400000ULL);
+      UINT32  MdssVer = *(volatile UINT32 *)(UINTN)0x0AE00000ULL;
+      UINT64  RealFb  = ((MdssVer >> 16) == 0x5001U) ? (UINT64)(*(volatile UINT32 *)(UINTN)0x0AE05014ULL) : 0ULL;
+
+      if (RealFb != 0) {
+        volatile UINT32  *Fb0 = (volatile UINT32 *)(UINTN)RealFb;
+        volatile UINT32  *FbM = (volatile UINT32 *)(UINTN)(RealFb + 0x400000ULL);
         UINT32           X;
         UINT32           Y;
 
         LogPrint (
           TRUE,
-          "WC FB +0: %08x %08x %08x %08x | +4M: %08x %08x %08x %08x\r\n",
+          "MDP VIG0 FB 0x%lx +0: %08x %08x %08x %08x | +4M: %08x %08x %08x %08x\r\n",
+          RealFb,
           Fb0[0], Fb0[1], Fb0[2], Fb0[3],
           FbM[0], FbM[1], FbM[2], FbM[3]
           );
@@ -668,13 +672,13 @@ GkX5xProbeEntry (
           }
         }
 
-        CleanDcacheRange (WcFbBase + 0x400000ULL, 400U * 1600U * 4U);
-        LogPrint (TRUE, "Painted 400x1600 RED at 0x%lx (+4MiB)!\r\n", WcFbBase + 0x400000ULL);
+        CleanDcacheRange (RealFb + 0x400000ULL, 400U * 1600U * 4U);
+        LogPrint (TRUE, "Painted 400x1600 RED at live MDP FB 0x%lx (+4MiB)!\r\n", RealFb + 0x400000ULL);
         if ((LoadedImage != NULL) && (LoadedImage->DeviceHandle != NULL)) {
           SaveProbeLog (LoadedImage->DeviceHandle, &SavedBytes);
         }
       } else {
-        LogPrint (TRUE, "No WC Reserved FB >= 15 MiB found.\r\n");
+        LogPrint (TRUE, "Live MDP VIG0 FB not found (MDSS=0x%08x).\r\n", MdssVer);
       }
     } else if ((Key.UnicodeChar == L'b') || (Key.UnicodeChar == L'B')) {
       if (Gop != NULL) {
