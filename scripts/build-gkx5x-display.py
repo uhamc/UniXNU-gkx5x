@@ -1465,13 +1465,17 @@ __attribute__((noreturn, noinline)) void native_legacy_backend_guard(unsigned sl
           (unsigned)native_legacy_transfer_status);
 }
 
-// Optional GPU/DPU weak_import hooks not defined by Adreno630
+// Optional GPU/DPU weak hooks (overridden when Phase 3 Adreno 685 driver is linked)
 volatile uint32_t native_ufs_dpu_state = 0;
 uint32_t native_ufs_dpu_map(unsigned, const uint64_t *, unsigned) { return 0; }
-bool native_adreno_surface_fence(uint64_t, uint64_t, uint64_t, void *) { return false; }
-void native_adreno_register_display_wake(void (*)(void *), void *) {}
-void native_adreno_arm_display_watch(uint32_t, uint32_t, uint32_t, bool) {}
-void native_adreno_disarm_display_watch(void) {}
+__attribute__((weak)) bool native_adreno_surface_fence(uint64_t, uint64_t, uint64_t, void *) { return false; }
+__attribute__((weak)) bool native_adreno_fences(uint32_t *, uint32_t *) { return false; }
+__attribute__((weak)) bool native_adreno_fences_detail(uint32_t *, uint32_t *, uint32_t *) { return false; }
+__attribute__((weak)) void native_adreno_register_display_wake(void (*)(void *), void *) {}
+__attribute__((weak)) void native_adreno_arm_display_watch(uint32_t, uint32_t, uint32_t, bool) {}
+__attribute__((weak)) void native_adreno_disarm_display_watch(void) {}
+__attribute__((weak)) int native_gpu_trace_enabled(void) { return 0; }
+__attribute__((weak)) void native_gpu_trace_record(uint32_t, uint32_t, const uint64_t *, uint32_t) {}
 
 extern unsigned long gPhysBase;
 extern unsigned long gPhysSize;
@@ -1836,36 +1840,7 @@ __attribute__((weak)) volatile int native_gpu_addon_stage = 0;
 __attribute__((weak)) volatile int native_gpu_addon_status = -1;
 __attribute__((weak)) volatile int native_gpu_addon2_stage = 0;
 __attribute__((weak)) volatile int native_gpu_addon2_status = -1;
-extern bool native_adreno_fences(uint32_t *submitted, uint32_t *retired) __attribute__((weak_import));
-struct GkX5xAdrenoMetalDiagView {
-    uint32_t opens, busy, bad, closes, reports, property_reads, foreign_opens, foreign_type, name_reads, calls, last_selector, last_status, ext_entries, ext_selector, ext_status, ext_in, ext_out, tunnel_calls, probes, sel_bits[8], mb_maps, mb_calls, marks_total, marks[16], chk_macf, chk_res, chk_type, type_pass_lo, type_pass_hi, attach_status, inflight, inflight_since_calls, forced_unmaps;
-    char opener[3][17];
-    char reader[3][17];
-    char name_reader[17];
-    char starter[3][17];
-    char report[64];
-    char report2[64];
-    uint32_t grants;
-};
-struct GkX5xAdrenoClientTextView { char name[20]; char text[64]; };
-struct GkX5xAdrenoClientRecView { char name[20]; uint32_t opens, refused, closes, slot, peak_mib, last_refusal; };
-extern struct GkX5xAdrenoMetalDiagView native_adreno_metal_diag __attribute__((weak_import));
-extern struct GkX5xAdrenoClientTextView native_adreno_client_text[8] __attribute__((weak_import));
-extern struct GkX5xAdrenoClientRecView native_adreno_client_log[16] __attribute__((weak_import));
-extern volatile uint32_t native_adreno_mount_fail[12] __attribute__((weak_import));
-extern volatile uint32_t native_adreno_table_switches[8] __attribute__((weak_import));
-extern volatile uint32_t gkx5x_adreno_method_counts[24] __attribute__((weak_import));
-extern volatile uint32_t gkx5x_adreno_handoff_counts[8] __attribute__((weak_import));
-extern volatile uint64_t native_adreno_handoff_fail[6] __attribute__((weak_import));
-extern volatile uint32_t native_adreno_pass_count __attribute__((weak_import));
-extern volatile uint32_t native_adreno_pipe_count __attribute__((weak_import));
-extern char native_adreno_metal_rows[48][96] __attribute__((weak_import));
-extern volatile uint32_t native_adreno_metal_rows_seq __attribute__((weak_import));
-extern volatile uint32_t native_adreno_fence_wait[8] __attribute__((weak_import));
-extern volatile uint32_t native_adreno_unstick[15] __attribute__((weak_import));
-extern volatile uint32_t native_adreno_stall[24] __attribute__((weak_import));
-extern volatile uint32_t native_adreno_stall_mem[59] __attribute__((weak_import));
-extern volatile uint32_t native_adreno_ring_pos[4] __attribute__((weak_import));
+extern bool native_adreno_fences(uint32_t *submitted, uint32_t *retired);
 
 extern unsigned long gPhysBase;
 extern unsigned long gPhysSize;
@@ -1908,23 +1883,7 @@ static int gkx5x_read_user_u64(task_t tk, uint64_t va, uint64_t *out) {
 }
 
 static void gkx5x_print_gpu_methods(const char *tag) {
-    if (&native_adreno_metal_diag == NULL) return;
-    printf("%s: m1..18=[%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u] ho=[%u,%u,%u,%u] hofail=%llu(0x%llx) notes=%u/%u\n",
-           tag,
-           gkx5x_adreno_method_counts[1], gkx5x_adreno_method_counts[2],
-           gkx5x_adreno_method_counts[3], gkx5x_adreno_method_counts[4],
-           gkx5x_adreno_method_counts[5], gkx5x_adreno_method_counts[6],
-           gkx5x_adreno_method_counts[7], gkx5x_adreno_method_counts[8],
-           gkx5x_adreno_method_counts[9], gkx5x_adreno_method_counts[10],
-           gkx5x_adreno_method_counts[11], gkx5x_adreno_method_counts[12],
-           gkx5x_adreno_method_counts[13], gkx5x_adreno_method_counts[14],
-           gkx5x_adreno_method_counts[15], gkx5x_adreno_method_counts[16],
-           gkx5x_adreno_method_counts[17], gkx5x_adreno_method_counts[18],
-           gkx5x_adreno_handoff_counts[0], gkx5x_adreno_handoff_counts[1],
-           gkx5x_adreno_handoff_counts[2], gkx5x_adreno_handoff_counts[3],
-           (unsigned long long)native_adreno_handoff_fail[0],
-           (unsigned long long)native_adreno_handoff_fail[5],
-           native_adreno_pass_count, native_adreno_pipe_count);
+    (void)tag;
 }
 
 struct proc; typedef struct proc *proc_t;
@@ -2236,75 +2195,13 @@ void gkx5x_proc_dump(void) {
                (unsigned long long)native_gop_gpu_failures, native_legacy_gpu_fallbacks, native_legacy_gpu_last_status);
         if (native_gpu_addon_files >= 0 || native_gpu_addon_stage > 0) {
             uint32_t sub = 0, ret = 0;
-            bool have_f = (&native_adreno_fences != NULL) && native_adreno_fences(&sub, &ret);
+            bool have_f = native_adreno_fences(&sub, &ret);
             printf("GkX5xGpuAddon: files=%d wr=%d same=%d fail=%d err=%d ext=%d/%d daem=%d/%d fences=%u/%u(%d)\n",
                    native_gpu_addon_files, native_gpu_addon_written, native_gpu_addon_same,
                    native_gpu_addon_failed, native_gpu_addon_error,
                    native_gpu_addon_stage, native_gpu_addon_status,
                    native_gpu_addon2_stage, native_gpu_addon2_status,
                    sub, ret, have_f ? 1 : 0);
-            if (&native_adreno_metal_diag != NULL) {
-                const struct GkX5xAdrenoMetalDiagView *d = &native_adreno_metal_diag;
-                printf("GkX5xMetalDiag: opens=%u busy=%u bad=%u closes=%u grants=%u foreign=%u(0x%x) names=%u calls=%u(sel=%u st=0x%x) marks=%u\n",
-                       d->opens, d->busy, d->bad, d->closes, d->grants, d->foreign_opens, d->foreign_type,
-                       d->name_reads, d->calls, d->last_selector, d->last_status, d->marks_total);
-                printf("GkX5xMetalDiag: starter=[%s,%s] opener=[%s,%s] rpt=[%.63s] rpt2=[%.63s]\n",
-                       d->starter[0], d->starter[1], d->opener[0], d->opener[1], d->report, d->report2);
-                if (&native_adreno_mount_fail != NULL && &native_adreno_table_switches != NULL) {
-                    printf("GkX5xMetalDiag: mfail=[%u,0x%x,cnt=%u] tblsw=[%u,%u,cr=%u,des=%u,live=%u,rc=0x%x,st=%u]\n",
-                           native_adreno_mount_fail[0], native_adreno_mount_fail[1], native_adreno_mount_fail[3],
-                           native_adreno_table_switches[0], native_adreno_table_switches[1],
-                           native_adreno_table_switches[2], native_adreno_table_switches[3],
-                           native_adreno_table_switches[4], native_adreno_table_switches[6],
-                           native_adreno_table_switches[7]);
-                }
-                if (&native_adreno_client_text != NULL) {
-                    for (unsigned ci = 0; ci < 8; ++ci) {
-                        if (native_adreno_client_text[ci].name[0]) {
-                            printf("GkX5xMetalCli[%u]: %s -> %.63s\n", ci,
-                                   native_adreno_client_text[ci].name, native_adreno_client_text[ci].text);
-                        }
-                    }
-                }
-                if (&native_adreno_client_log != NULL) {
-                    printf("GkX5xMetalClients:");
-                    for (unsigned ci = 0; ci < 16; ++ci) {
-                        if (native_adreno_client_log[ci].name[0]) {
-                            printf(" %s(%u/%u/%u,%uM,0x%x)",
-                                   native_adreno_client_log[ci].name,
-                                   native_adreno_client_log[ci].opens,
-                                   native_adreno_client_log[ci].refused,
-                                   native_adreno_client_log[ci].closes,
-                                   native_adreno_client_log[ci].peak_mib,
-                                   native_adreno_client_log[ci].last_refusal);
-                        }
-                    }
-                    printf("\n");
-                }
-                gkx5x_print_gpu_methods("GkX5xMetalOps");
-                if (&native_adreno_fence_wait != NULL && &native_adreno_stall != NULL &&
-                    &native_adreno_stall_mem != NULL && &native_adreno_ring_pos != NULL) {
-                    printf("GkX5xMetalStall: fw=[%u,to=%u,f=%u,obs=%u,sub=%u,done=%u] rpos=[%x/%x sub=%u cmp=%u] st=[f=%u,n=%u,rbbm=%x,int=%x,flt=%x,rp=%x/%x] smmu=[fsr=%x,far=%x%08x,fsy=%x]\n",
-                           native_adreno_fence_wait[0], native_adreno_fence_wait[1],
-                           native_adreno_fence_wait[2], native_adreno_fence_wait[3],
-                           native_adreno_fence_wait[4], native_adreno_fence_wait[5],
-                           native_adreno_ring_pos[0], native_adreno_ring_pos[1],
-                           native_adreno_ring_pos[2], native_adreno_ring_pos[3],
-                           native_adreno_stall[0], native_adreno_stall[1],
-                           native_adreno_stall[2], native_adreno_stall[6],
-                           native_adreno_stall[7], native_adreno_stall[10],
-                           native_adreno_stall[11],
-                           native_adreno_stall_mem[0], native_adreno_stall_mem[2],
-                           native_adreno_stall_mem[1], native_adreno_stall_mem[3]);
-                }
-                if (&native_adreno_metal_rows_seq != NULL && native_adreno_metal_rows_seq > 0) {
-                    for (unsigned ri = 0; ri < 48; ++ri) {
-                        if (native_adreno_metal_rows[ri][0]) {
-                            printf("GkX5xMetalRow[%u]: %.95s\n", ri, native_adreno_metal_rows[ri]);
-                        }
-                    }
-                }
-            }
         }
     }
     proc_iterate(PROC_ALLPROCLIST | PROC_NOWAITTRANS, gkx5x_proc_inspect, NULL, gkx5x_proc_filter, NULL);
