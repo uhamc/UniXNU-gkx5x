@@ -1,0 +1,41 @@
+## @file
+#  Standalone UEFI diagnostic probe for GK-X5X (SC8180XP / QCOMEDK2).
+#  Never calls ConnectController or SerialIo->Write.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION    = 0x00010019
+  BASE_NAME      = GkX5xProbe
+  FILE_GUID      = 6F2D4A91-3B7E-4C12-9A55-D18B0E24F701
+  MODULE_TYPE    = UEFI_APPLICATION
+  VERSION_STRING = 0.1
+  ENTRY_POINT    = GkX5xProbeEntry
+
+[Sources]
+  GkX5xProbe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DevicePathLib
+  MemoryAllocationLib
+  PrintLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+  UefiRuntimeServicesTableLib
+
+[Guids]
+  gEfiFileInfoGuid
+
+[Protocols]
+  gEfiLoadedImageProtocolGuid
+  gEfiSimpleFileSystemProtocolGuid
+  gEfiGraphicsOutputProtocolGuid
+  gEfiSerialIoProtocolGuid
+  gEfiDevicePathProtocolGuid

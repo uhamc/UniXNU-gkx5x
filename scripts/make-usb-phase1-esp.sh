@@ -29,8 +29,8 @@ DARWINBOOT=""
 KERNEL=""
 TRUSTCACHE=""
 ROOT_UUID=""
-OWNED_MEM="0x17c800000"
-PANIC_ADDR="0x27C760000"
+OWNED_MEM="0x17b000000"
+PANIC_ADDR="0x27B760000"
 OUT_DIR=""
 ESP_IMG=""
 
@@ -100,9 +100,9 @@ cat > "${OUT_DIR}/EFI/UniXNU/unixnu.toml" <<EOF
 version = 1
 
 [boot]
-timeout = 8
+timeout = -1
 default = "phase1"
-connect_all = true
+connect_all = false
 
 [ui]
 title = "UniXNU GK-X5X (MateBook E Go / SC8180XP)"

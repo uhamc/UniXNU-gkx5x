@@ -10,9 +10,8 @@ Adapted from hacksynth/UniXNU-planck's make-planck-adt.py and verified against:
      - Architectural timer timebase: 19200000 Hz, Virtual Timer PPI 3 (INTID 19)
      - DRAM base: 0x80000000, size: 8 GiB (0x200000000)
 
-NOTE: Default PANIC_LOG_ADDRESS (0x27C760000) is a placeholder borrowed from planck (8 GiB).
-Measure the real GK-X5X UEFI memory map on first boot and pass --panic-log-address and
---owned-memory-size accordingly.
+NOTE: Default PANIC_LOG_ADDRESS (0x27B760000) is verified against real GK-X5X UEFI
+memory map (largest EfiConventionalMemory run: 0x0FFFFF000..0x27BA00000, 6074 MiB).
 """
 from pathlib import Path
 import argparse
@@ -31,7 +30,7 @@ GIC_REDIST_SIZE = 0x100000
 GIC_REDIST_STRIDE = 0x20000
 TIMEBASE = 19200000
 EXCLUDED_SLOTS = 64
-DEFAULT_PANIC_LOG_ADDRESS = 0x27C760000
+DEFAULT_PANIC_LOG_ADDRESS = 0x27B760000
 PANIC_LOG_SIZE = 0x40000
 
 

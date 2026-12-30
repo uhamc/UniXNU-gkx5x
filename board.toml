@@ -133,7 +133,7 @@ text_fixups = [
 [payload.adt]
 tool = "scripts/make-gkx5x-adt.py"
 ipad_identity = true
-# Placeholder from planck (8 GiB); update after first-boot UEFI memmap survey!
-owned_memory_size = "0x17c800000"
+# Verified from GK-X5X UEFI memmap (CONV 0x0FFFFF000..0x27BA00000, 6074 MiB; 2 MiB-aligned).
+owned_memory_size = "0x17b000000"
 cpu_regs = "0,0x100,0x200,0x300,0x400,0x500,0x600,0x700"
 psci_method = "smc"
