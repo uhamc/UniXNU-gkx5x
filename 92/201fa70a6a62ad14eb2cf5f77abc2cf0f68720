@@ -1,0 +1,14 @@
+scripts/build-gkx5x-shim.py
+  h_e156cffd000999 20,22,154-169,577-580,583-590,593-596,600-603,605-609,704-707,713,723,734-742,745-748,750-753,804-818,825,831,834-849,852,857,1239
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.16",
+  "base_commit_sha": "92201fa70a6a62ad14eb2cf5f77abc2cf0f68720",
+  "prompts": {},
+  "humans": {
+    "h_e156cffd000999": {
+      "author": "uhamc <uhamc@foxmail.com>"
+    }
+  }
+}
