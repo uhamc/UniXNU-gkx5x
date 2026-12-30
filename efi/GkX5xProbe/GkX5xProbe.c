@@ -332,6 +332,8 @@ GkX5xProbeEntry (
   UINT64                        HighestEnd;
   UINT64                        ConvTotal;
   UINTN                         ConvRuns;
+  UINT64                        WcFbBase;
+  UINT64                        WcFbSize;
   UINTN                         SavedBytes;
   EFI_INPUT_KEY                 Key;
   UINTN                         EventIdx;
@@ -498,6 +500,8 @@ GkX5xProbeEntry (
   HighestEnd  = 0;
   ConvTotal   = 0;
   ConvRuns    = 0;
+  WcFbBase    = 0;
+  WcFbSize    = 0;
 
   if (!EFI_ERROR (Status) && (MapBuf != NULL) && (DescSize >= sizeof (EFI_MEMORY_DESCRIPTOR))) {
     Count = MapSize / DescSize;
@@ -569,6 +573,11 @@ GkX5xProbeEntry (
           (UINT64)D->Attribute
           );
       }
+
+      if ((WcFbBase == 0) && (D->Type == EfiReservedMemoryType) && (D->Attribute == EFI_MEMORY_WC) && (Bytes >= 0xFA0000ULL)) {
+        WcFbBase = (UINT64)D->PhysicalStart;
+        WcFbSize = Bytes;
+      }
     }
 
     FreePool (MapBuf);
@@ -587,6 +596,10 @@ GkX5xProbeEntry (
     }
   } else {
     LogPrint (TRUE, "Save PROBE.TXT skipped (no DeviceHandle)\r\n");
+  }
+
+  if (WcFbBase != 0) {
+    LogPrint (TRUE, "Press [F] to test direct paint on WC FB (0x%lx, %lu MiB)\r\n", WcFbBase, (UINT64)(WcFbSize >> 20));
   }
 
   LogPrint (TRUE, "\r\nPress [U] or [Enter] to launch UniXNU-safe.efi\r\n");
@@ -618,6 +631,32 @@ GkX5xProbeEntry (
         LogPrint (TRUE, "UniXNU-safe.efi returned: %r\r\n", Status);
       } else {
         LogPrint (TRUE, "No DeviceHandle for launch.\r\n");
+      }
+    } else if ((Key.UnicodeChar == L'f') || (Key.UnicodeChar == L'F')) {
+      if (WcFbBase != 0) {
+        volatile UINT32  *Fb = (volatile UINT32 *)(UINTN)WcFbBase;
+        UINT32           X;
+        UINT32           Y;
+
+        LogPrint (
+          TRUE,
+          "WC FB 0x%lx words: %08x %08x %08x %08x\r\n",
+          WcFbBase,
+          Fb[0],
+          Fb[1],
+          Fb[2],
+          Fb[3]
+          );
+        for (Y = 0; Y < 64; Y++) {
+          for (X = 0; X < 1600; X++) {
+            Fb[(UINTN)Y * 1600 + X] = 0x00FF0000U;
+          }
+        }
+
+        __asm__ volatile ("dsb sy" ::: "memory");
+        LogPrint (TRUE, "Painted 64x1600 RED at 0x%lx - note which screen edge turned red!\r\n", WcFbBase);
+      } else {
+        LogPrint (TRUE, "No WC Reserved FB >= 15 MiB found.\r\n");
       }
     } else if ((Key.UnicodeChar == L'r') || (Key.UnicodeChar == L'R')) {
       gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
