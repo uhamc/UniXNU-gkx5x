@@ -17,7 +17,9 @@ archive = output / 'libGkX5xShim.a'
 source.write_text(r'''
 #include <stdint.h>
 #include <stddef.h>
+#include <stdarg.h>
 #include <string.h>
+#include <libkern/libkern.h>
 #include <sys/types.h>
 #include <sys/param.h>
 #ifndef NODEV
@@ -149,6 +151,22 @@ struct XhciState {
 
 static XhciState g_xhci = {};
 static IOService *g_gkx5x_block = nullptr;
+static char g_xhci_diag[1024] = {};
+static uint32_t g_xhci_diag_len = 0;
+
+static void xhci_diag_append(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void xhci_diag_append(const char *fmt, ...) {
+    if (g_xhci_diag_len + 2 >= sizeof(g_xhci_diag)) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(g_xhci_diag + g_xhci_diag_len, sizeof(g_xhci_diag) - g_xhci_diag_len, fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        uint32_t add = static_cast<uint32_t>(n);
+        if (g_xhci_diag_len + add >= sizeof(g_xhci_diag)) g_xhci_diag_len = sizeof(g_xhci_diag) - 1;
+        else g_xhci_diag_len += add;
+    }
+}
 
 static inline uint32_t slot_dev_ctx_off(uint32_t slot) {
     return kOffDevCtx0 + (slot - 1) * 4096u;
@@ -556,19 +574,39 @@ static bool enumerate_device(XhciState *x, uint32_t root_port, uint32_t route,
                              uint32_t speed, uint32_t parent_slot, uint32_t parent_port,
                              int depth) {
     uint32_t slot = address_device(x, root_port, route, speed, parent_slot, parent_port);
-    if (!slot) return false;
+    if (!slot) {
+        xhci_diag_append("p%u:addrFail ", root_port);
+        return false;
+    }
 
     uint8_t dev_desc[18] = {};
-    if (!xhci_ctrl_xfer(x, slot, 0x80, 6, 0x0100, 0, 18, dev_desc)) return false;
+    if (!xhci_ctrl_xfer(x, slot, 0x80, 6, 0x0100, 0, 18, dev_desc)) {
+        xhci_diag_append("p%u:s%u:ddFail ", root_port, slot);
+        return false;
+    }
+
+    uint16_t vid = static_cast<uint16_t>(dev_desc[8] | (dev_desc[9] << 8));
+    uint16_t pid = static_cast<uint16_t>(dev_desc[10] | (dev_desc[11] << 8));
+    xhci_diag_append("p%u:s%u:%04x:%04x/c%02x ", root_port, slot, vid, pid, dev_desc[4]);
 
     uint8_t cfg_hdr[9] = {};
-    if (!xhci_ctrl_xfer(x, slot, 0x80, 6, 0x0200, 0, 9, cfg_hdr)) return false;
+    if (!xhci_ctrl_xfer(x, slot, 0x80, 6, 0x0200, 0, 9, cfg_hdr)) {
+        xhci_diag_append("cfgHdrFail ");
+        return false;
+    }
     uint16_t cfg_len = cfg_hdr[2] | (cfg_hdr[3] << 8);
     if (cfg_len > 1024) cfg_len = 1024;
     uint8_t cfg[1024] = {};
-    if (!xhci_ctrl_xfer(x, slot, 0x80, 6, 0x0200, 0, cfg_len, cfg)) return false;
+    if (!xhci_ctrl_xfer(x, slot, 0x80, 6, 0x0200, 0, cfg_len, cfg)) {
+        xhci_diag_append("cfgFail ");
+        return false;
+    }
 
-    if (attach_bot_device(x, slot, cfg, cfg_len)) return true;
+    if (attach_bot_device(x, slot, cfg, cfg_len)) {
+        xhci_diag_append("BOT_OK ");
+        return true;
+    }
+    xhci_diag_append("noBOT ");
 
     if (dev_desc[4] == 0x09 && depth < 3) {
         uint8_t cfg_val = cfg[5];
@@ -663,12 +701,16 @@ static bool enumerate_device(XhciState *x, uint32_t root_port, uint32_t route,
 static bool xhci_bringup_one(XhciState *x, uintptr_t phys_base) {
     memset(x, 0, sizeof(*x));
     x->base = ml_io_map(phys_base, 0xd000);
-    if (!x->base) return false;
+    if (!x->base) {
+        xhci_diag_append("[0x%lx:mapFail] ", (unsigned long)phys_base);
+        return false;
+    }
 
     uint32_t cap0  = mmio32(x->base, 0x00);
     uint32_t caplen = cap0 & 0xffu;
     if (cap0 == 0u || cap0 == 0xffffffffu || caplen < 0x20u || caplen > 0x100u) {
         printf("GkX5xXhciBlock: skip 0x%lx (cap0=0x%08x)\n", (unsigned long)phys_base, cap0);
+        xhci_diag_append("[0x%lx:cap=0x%x] ", (unsigned long)phys_base, cap0);
         return false;
     }
     uint32_t hcsp1 = mmio32(x->base, 0x04);
@@ -678,11 +720,9 @@ static bool xhci_bringup_one(XhciState *x, uintptr_t phys_base) {
     uint32_t rtsoff = mmio32(x->base, 0x18) & ~0x1fu;
     if (dboff < caplen || dboff >= 0xc000u || rtsoff < caplen || rtsoff >= 0xc000u) {
         printf("GkX5xXhciBlock: skip 0x%lx (dboff=0x%x rtsoff=0x%x)\n", (unsigned long)phys_base, dboff, rtsoff);
+        xhci_diag_append("[0x%lx:off=%x/%x] ", (unsigned long)phys_base, dboff, rtsoff);
         return false;
     }
-    printf("GkX5xXhciBlock: probing xHCI @ 0x%lx (cap=0x%08x ports=%u slots=%u)\n",
-           (unsigned long)phys_base, cap0, (hcsp1 >> 24) & 0xffu, hcsp1 & 0xffu);
-
     x->op = x->base + caplen;
     x->db = x->base + dboff;
     x->rt = x->base + rtsoff;
@@ -691,11 +731,26 @@ static bool xhci_bringup_one(XhciState *x, uintptr_t phys_base) {
     x->max_ports = (hcsp1 >> 24) & 0xffu;
     x->max_scratch = (((hcsp2 >> 21) & 0x1fu) << 5) | ((hcsp2 >> 27) & 0x1fu);
 
+    uint32_t pre_cmd = mmio32(x->op, 0x00);
+    uint32_t pre_sts = mmio32(x->op, 0x04);
+    uint32_t pre_p1 = (x->max_ports >= 1) ? mmio32(x->op, 0x400) : 0;
+    uint32_t pre_p2 = (x->max_ports >= 2) ? mmio32(x->op, 0x410) : 0;
+    printf("GkX5xXhciBlock: probing xHCI @ 0x%lx (cap=0x%08x hccp1=0x%08x ports=%u pre=%x/%x p=%x/%x)\n",
+           (unsigned long)phys_base, cap0, hccp1, x->max_ports, pre_cmd, pre_sts, pre_p1, pre_p2);
+    xhci_diag_append("[0x%lx np=%u ac64=%u pre=%x/%x ",
+                     (unsigned long)phys_base, x->max_ports, hccp1 & 1u, pre_p1, pre_p2);
+
     x->arena_v = g_xhci_arena;
     x->arena_p = kvtophys(reinterpret_cast<uintptr_t>(x->arena_v));
-    if (!x->arena_p) return false;
+    if (!x->arena_p) {
+        xhci_diag_append("noPA] ");
+        return false;
+    }
     for (size_t off = 4096; off < kArenaSize; off += 4096) {
-        if (kvtophys(reinterpret_cast<uintptr_t>(x->arena_v + off)) != x->arena_p + off) return false;
+        if (kvtophys(reinterpret_cast<uintptr_t>(x->arena_v + off)) != x->arena_p + off) {
+            xhci_diag_append("nonContig@%zx] ", off);
+            return false;
+        }
     }
     memset(x->arena_v, 0, kArenaSize);
 
@@ -746,29 +801,60 @@ static bool xhci_bringup_one(XhciState *x, uintptr_t phys_base) {
     mmio32_w(x->op, 0x00, 1u);
     for (int i = 0; i < 100 && (mmio32(x->op, 0x04) & 1u); ++i) spin_us(1000);
 
-    spin_us(150000);
+    // Wait up to 800ms for SuperSpeed / HighSpeed link training and CCS assertion.
+    bool any_ccs = false;
+    for (int w = 0; w < 40; ++w) {
+        spin_us(20000);
+        for (uint32_t p = 1; p <= x->max_ports; ++p) {
+            if (mmio32(x->op, 0x400 + (p - 1) * 0x10) & 1u) {
+                any_ccs = true;
+            }
+        }
+        if (any_ccs && w >= 9) break;
+    }
+    uint32_t post_p1 = (x->max_ports >= 1) ? mmio32(x->op, 0x400) : 0;
+    uint32_t post_p2 = (x->max_ports >= 2) ? mmio32(x->op, 0x410) : 0;
+    xhci_diag_append("post=%x/%x ", post_p1, post_p2);
+
     for (uint32_t p = 1; p <= x->max_ports; ++p) {
         uint32_t p_off = 0x400 + (p - 1) * 0x10;
         uint32_t ps = mmio32(x->op, p_off);
         if (!(ps & 1u)) continue;
         if (!(ps & 2u)) {
             mmio32_w(x->op, p_off, 0x00000210u);
-            for (int i = 0; i < 300; ++i) {
+            for (int i = 0; i < 500; ++i) {
                 ps = mmio32(x->op, p_off);
                 if (!(ps & (1u << 4)) && (ps & 2u)) break;
                 spin_us(1000);
             }
             mmio32_w(x->op, p_off, 0x00fe0200u);
-            spin_us(20000);
+            spin_us(30000);
             ps = mmio32(x->op, p_off);
         }
-        if (!(ps & 2u)) continue;
+        if (!(ps & 2u)) {
+            // Try USB3 Warm Port Reset (WPR, bit 31) if standard reset left port disabled.
+            mmio32_w(x->op, p_off, 0x80000200u);
+            for (int i = 0; i < 500; ++i) {
+                ps = mmio32(x->op, p_off);
+                if (!(ps & (1u << 4)) && (ps & 2u)) break;
+                spin_us(1000);
+            }
+            mmio32_w(x->op, p_off, 0x00fe0200u);
+            spin_us(30000);
+            ps = mmio32(x->op, p_off);
+        }
+        if (!(ps & 2u)) {
+            xhci_diag_append("p%u:noPED(%x) ", p, ps);
+            continue;
+        }
         uint32_t speed = (ps >> 10) & 0xfu;
         if (enumerate_device(x, p, 0, speed, 0, 0, 0)) {
+            xhci_diag_append("OK] ");
             printf("GkX5xXhciBlock: active xHCI controller @ 0x%lx port %u\n", (unsigned long)phys_base, p);
             return true;
         }
     }
+    xhci_diag_append("] ");
     return false;
 }
 
@@ -1150,7 +1236,7 @@ public:
     bool start(IOService *provider) override {
         if (!IOBlockStorageDevice::start(provider)) return false;
         if (!g_xhci.ready) {
-            printf("GkX5xXhciBlock: start() skipped (no USB-C mass storage)\n");
+            printf("GkX5xXhciBlock: start() skipped (no USB-C mass storage) diag=%s\n", g_xhci_diag);
             return false;
         }
         xhci = &g_xhci;
