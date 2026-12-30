@@ -39,10 +39,23 @@ jobs:
           path: device
           persist-credentials: false
 
-      - name: Merge upstream XNU patches if device patches/xnu exists
+      - name: Merge upstream XNU patches and apply driver patches
         run: |
           if [ -d device/patches/xnu ]; then
             cp -n src/patches/xnu/*.patch device/patches/xnu/
+            python3 -c '
+          from pathlib import Path
+          p = Path("src/scripts/build-xnu-4k-baseline.sh")
+          s = p.read_text()
+          old = "for LATE_PATCH in \"$ROOT/patches/xnu/zzz-boot-progress.patch\""
+          new = "for LATE_PATCH in \"$ROOT/patches/xnu/zzz-gkx5x-xhci-personality.patch\" \"$ROOT/patches/xnu/zzz-boot-progress.patch\""
+          assert old in s, "LATE_PATCH marker not found"
+          p.write_text(s.replace(old, new, 1))
+          '
+          fi
+          if [ -f device/patches/drivers/armcpu-timer-intid.patch ]; then
+            git -C src/drivers/ArmCpu apply --check "$GITHUB_WORKSPACE/device/patches/drivers/armcpu-timer-intid.patch"
+            git -C src/drivers/ArmCpu apply "$GITHUB_WORKSPACE/device/patches/drivers/armcpu-timer-intid.patch"
           fi
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97

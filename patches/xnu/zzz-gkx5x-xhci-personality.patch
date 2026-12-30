@@ -1,0 +1,816 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 353993c..a3acd59 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -942,6 +942,28 @@ set_proc_name(struct image_params *imgp, proc_t p)
+ 	bcopy((caddr_t)imgp->ip_ndp->ni_cnd.cn_nameptr, (caddr_t)p->p_comm,
+ 	    (unsigned)imgp->ip_ndp->ni_cnd.cn_namelen);
+ 	p->p_comm[imgp->ip_ndp->ni_cnd.cn_namelen] = '\0';
++	{
++		extern volatile uint32_t native_legacy_client_calls;
++		static volatile uint32_t gkx5x_late_execs = 0;
++		static const char *const gkx5x_ui_procs[] = {
++			"backboardd", "SpringBoard", "PreBoard", "Setup", "PurpleBuddy",
++			"runningboardd", "WindowServer", "lsd", "keybagd", "PosterBoard",
++			"hidd", "containermanagerd", "securityd", "installd",
++			"mobile_installat", "cfprefsd", "lockdownd", "trustd", "ReportCrash"
++		};
++		int matched_ui = 0;
++		for (unsigned ui_i = 0; ui_i < sizeof(gkx5x_ui_procs) / sizeof(gkx5x_ui_procs[0]); ui_i++) {
++			if (strcmp(p->p_comm, gkx5x_ui_procs[ui_i]) == 0) {
++				printf("GkX5xExec: %s[%d]\n", p->p_comm, proc_getpid(p));
++				matched_ui = 1;
++				break;
++			}
++		}
++		if (!matched_ui && native_legacy_client_calls >= 1 && gkx5x_late_execs < 160) {
++			gkx5x_late_execs++;
++			printf("GkX5xExec+: %s[%d]\n", p->p_comm, proc_getpid(p));
++		}
++	}
+ 
+ #if DEVELOPMENT || DEBUG
+ 	/*
+@@ -8173,6 +8195,500 @@ static const char * init_programs[] = {
+  * 3		2		NA		/usr/appleinternal/sbin/launchd.development
+  * 4		3		1		/sbin/launchd
+  */
++void gkx5x_diag_heartbeat(uint32_t secs);
++void
++gkx5x_diag_heartbeat(uint32_t secs)
++{
++	extern volatile uint32_t native_legacy_client_calls;
++	extern volatile uint32_t native_legacy_swap_validation_calls;
++	extern volatile uint32_t native_legacy_swap_validation_result;
++	extern volatile uint32_t native_legacy_swap_validation_reason;
++	extern volatile uint32_t native_legacy_transfer_calls;
++	extern volatile int native_legacy_transfer_status;
++	extern volatile uint32_t native_legacy_retirement_calls;
++	extern volatile uint32_t native_aks_opens;
++	extern volatile uint32_t native_aks_calls;
++	extern volatile uint32_t native_legacy_vsync_count;
++	extern volatile uint32_t gkx5x_xhci_io_count;
++	extern volatile uint32_t gkx5x_xhci_io_entered;
++	extern volatile uint32_t gkx5x_xhci_io_inflight;
++	extern volatile uint32_t gkx5x_xhci_io_stage;
++	extern uint32_t cs_text_fixup_parsed;
++	extern uint32_t cs_text_fixup_applied;
++	extern volatile uint32_t armcpu_smp_running;
++	extern volatile uint32_t armcpu_smp_requested;
++	extern volatile uint64_t armcpu_timer_interrupts;
++	extern volatile uint64_t armcpu_ipi_sent;
++	extern volatile uint64_t armcpu_ipi_interrupts;
++	extern volatile uint32_t armcpu_smp_step[8];
++	extern volatile uint32_t armcpu_smp_fail[8];
++	extern volatile int32_t armcpu_smp_psci_rc[8];
++	printf("GkX5xHB[t=%us]: smp=%u/%u irq=%llu ipi=%llu/%llu io=%u/%u(inf=%u,st=%u) fix=%u/%u vsync=%u disp(cli=%u swap=%u res=%u/%u xfer=%u/0x%x ret=%u) aks=%u/%u\n",
++	    secs, armcpu_smp_running, armcpu_smp_requested, (unsigned long long)armcpu_timer_interrupts,
++	    (unsigned long long)armcpu_ipi_sent, (unsigned long long)armcpu_ipi_interrupts,
++	    gkx5x_xhci_io_count, gkx5x_xhci_io_entered, gkx5x_xhci_io_inflight, gkx5x_xhci_io_stage,
++	    cs_text_fixup_applied, cs_text_fixup_parsed, native_legacy_vsync_count,
++	    native_legacy_client_calls, native_legacy_swap_validation_calls,
++	    native_legacy_swap_validation_result, native_legacy_swap_validation_reason,
++	    native_legacy_transfer_calls, (unsigned)native_legacy_transfer_status,
++	    native_legacy_retirement_calls, native_aks_opens, native_aks_calls);
++	if (secs == 15 || (secs == 30 && armcpu_smp_requested && armcpu_smp_running < 7)) {
++		printf("GkX5xSmp: step=[%u,%u,%u,%u,%u,%u,%u,%u] fail=[%u,%u,%u,%u,%u,%u,%u,%u] psci=[%d,%d,%d,%d,%d,%d,%d,%d]\n",
++		    armcpu_smp_step[0], armcpu_smp_step[1], armcpu_smp_step[2], armcpu_smp_step[3],
++		    armcpu_smp_step[4], armcpu_smp_step[5], armcpu_smp_step[6], armcpu_smp_step[7],
++		    armcpu_smp_fail[0], armcpu_smp_fail[1], armcpu_smp_fail[2], armcpu_smp_fail[3],
++		    armcpu_smp_fail[4], armcpu_smp_fail[5], armcpu_smp_fail[6], armcpu_smp_fail[7],
++		    armcpu_smp_psci_rc[0], armcpu_smp_psci_rc[1], armcpu_smp_psci_rc[2], armcpu_smp_psci_rc[3],
++		    armcpu_smp_psci_rc[4], armcpu_smp_psci_rc[5], armcpu_smp_psci_rc[6], armcpu_smp_psci_rc[7]);
++	}
++}
++
++#if defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT && !(defined(XNU_BOOT_PROGRESS) && XNU_BOOT_PROGRESS)
++static uint32_t
++gkx5x_chown_tree(const char *root_path, uid_t uid, gid_t gid, int skip_var_specials, vfs_context_t ctx)
++{
++	const size_t pool_cap = 512 * 1024;
++	const uint32_t max_dirs = 8192;
++	const uint32_t entries_cap = 8192;
++	char *pool = kalloc_data(pool_cap, Z_WAITOK);
++	uint32_t *q_off = kalloc_data(max_dirs * sizeof(uint32_t), Z_WAITOK);
++	uint8_t *entries = kalloc_data(entries_cap, Z_WAITOK);
++	char *child_path = kalloc_data(MAXPATHLEN, Z_WAITOK);
++	uint32_t fixed = 0;
++	if (!pool || !q_off || !entries || !child_path) {
++		goto out;
++	}
++	size_t pool_used = 0;
++	uint32_t q_head = 0, q_tail = 0;
++	size_t rlen = strlen(root_path) + 1;
++	if (rlen <= pool_cap) {
++		memcpy(pool, root_path, rlen);
++		q_off[q_tail++] = 0;
++		pool_used = rlen;
++	}
++	while (q_head < q_tail) {
++		const char *cur = pool + q_off[q_head++];
++		vnode_t dvp = NULLVP;
++		if (vnode_lookup(cur, VNODE_LOOKUP_NOFOLLOW, &dvp, ctx) != 0 || !dvp) {
++			continue;
++		}
++		{
++			struct vnode_attr va;
++			VATTR_INIT(&va);
++			VATTR_WANTED(&va, va_uid);
++			VATTR_WANTED(&va, va_gid);
++			if (vnode_getattr(dvp, &va, ctx) == 0 && (va.va_uid != uid || va.va_gid != gid)) {
++				struct vnode_attr sva;
++				VATTR_INIT(&sva);
++				VATTR_SET(&sva, va_uid, uid);
++				VATTR_SET(&sva, va_gid, gid);
++				if (strcmp(cur, "/private/var/mobile") == 0) {
++					VATTR_SET(&sva, va_mode, 0755);
++				}
++				if (vnode_setattr(dvp, &sva, ctx) == 0) {
++					fixed++;
++				}
++			}
++		}
++		if (vnode_vtype(dvp) == VDIR && VNOP_OPEN(dvp, FREAD, ctx) == 0) {
++			int is_var_root = skip_var_specials && (strcmp(cur, "/private/var") == 0);
++			off_t offset = 0;
++			for (int eof = 0; !eof;) {
++				uio_t uio = uio_create(1, offset, UIO_SYSSPACE, UIO_READ);
++				if (!uio) {
++					break;
++				}
++				uio_addiov(uio, CAST_USER_ADDR_T(entries), entries_cap);
++				int count = 0;
++				int rerr = vnode_readdir64(dvp, uio, VNODE_READDIR_EXTENDED, &eof, &count, ctx);
++				uint32_t filled = entries_cap - (uint32_t)uio_resid(uio);
++				offset = uio_offset(uio);
++				uio_free(uio);
++				if (rerr || !filled) {
++					break;
++				}
++				for (uint32_t at = 0; at + offsetof(struct direntry, d_name) < filled;) {
++					struct direntry *ent = (struct direntry *)(entries + at);
++					if (!ent->d_reclen || at + ent->d_reclen > filled) {
++						break;
++					}
++					at += ent->d_reclen;
++					const char *name = ent->d_name;
++					if (!ent->d_ino || !strcmp(name, ".") || !strcmp(name, "..")) {
++						continue;
++					}
++					if (is_var_root && (!strcmp(name, "mobile") ||
++					    !strcmp(name, "Keychains") || !strcmp(name, "staged_system_apps"))) {
++						continue;
++					}
++					vnode_t child = NULLVP;
++					if (vnode_lookupat(name, VNODE_LOOKUP_NOFOLLOW | VNODE_LOOKUP_NOCROSSMOUNT, &child, ctx, dvp) != 0 || !child) {
++						continue;
++					}
++					if (vnode_vtype(child) == VDIR) {
++						int clen = snprintf(child_path, MAXPATHLEN, "%s/%s", cur, name);
++						if (clen > 0 && (size_t)clen + 1 < MAXPATHLEN &&
++						    q_tail < max_dirs && pool_used + (size_t)clen + 1 <= pool_cap) {
++							memcpy(pool + pool_used, child_path, (size_t)clen + 1);
++							q_off[q_tail++] = (uint32_t)pool_used;
++							pool_used += (size_t)clen + 1;
++						}
++					} else {
++						struct vnode_attr va;
++						VATTR_INIT(&va);
++						VATTR_WANTED(&va, va_uid);
++						VATTR_WANTED(&va, va_gid);
++						if (vnode_getattr(child, &va, ctx) == 0 &&
++						    (va.va_uid == 99 || va.va_uid != uid || va.va_gid != gid)) {
++							struct vnode_attr sva;
++							VATTR_INIT(&sva);
++							VATTR_SET(&sva, va_uid, uid);
++							VATTR_SET(&sva, va_gid, gid);
++							if (vnode_setattr(child, &sva, ctx) == 0) {
++								fixed++;
++							}
++						}
++					}
++					vnode_put(child);
++				}
++			}
++			VNOP_CLOSE(dvp, FREAD, ctx);
++		}
++		vnode_put(dvp);
++	}
++out:
++	if (child_path) kfree_data(child_path, MAXPATHLEN);
++	if (entries) kfree_data(entries, entries_cap);
++	if (q_off) kfree_data(q_off, max_dirs * sizeof(uint32_t));
++	if (pool) kfree_data(pool, pool_cap);
++	return fixed;
++}
++
++static const char gkx5x_disabled_plist[] =
++    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
++    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
++    "<plist version=\"1.0\"><dict>"
++    "<key>com.apple.watchdogd</key><true/>"
++    "<key>com.apple.cameracaptured</key><true/>"
++    "<key>com.apple.identityservicesd</key><true/>"
++    "<key>com.apple.locationd</key><true/>"
++    "<key>com.apple.CommCenter</key><true/>"
++    "<key>com.apple.bluetoothd</key><true/>"
++    "<key>com.apple.photoanalysisd</key><true/>"
++    "<key>com.apple.mediaanalysisd</key><true/>"
++    "<key>com.apple.mediastream.mstreamd</key><true/>"
++    "<key>com.apple.icloud.searchpartyd</key><true/>"
++    "<key>com.apple.findmy.findmybeaconingd</key><true/>"
++    "<key>com.apple.familycircled</key><true/>"
++    "<key>com.apple.financed</key><true/>"
++    "<key>com.apple.softwareupdateservicesd</key><true/>"
++    "<key>com.apple.ndoagent</key><true/>"
++    "<key>com.apple.biomesyncd</key><true/>"
++    "<key>com.apple.email.maild</key><true/>"
++    "<key>com.apple.amsengagementd</key><true/>"
++    "<key>com.apple.adid</key><true/>"
++    "<key>com.apple.eyereliefd</key><true/>"
++    "<key>com.apple.fairplayd.A2</key><true/>"
++    "<key>com.apple.passd</key><true/>"
++    "<key>com.apple.mobile.obliteration</key><true/>"
++    "<key>com.apple.coreduetd</key><true/>"
++    "<key>com.apple.PerfPowerServices</key><true/>"
++    "<key>com.apple.PerfPowerServicesExtended</key><true/>"
++    "<key>com.apple.perfpowermetricd</key><true/>"
++    "<key>com.apple.siriinferenced</key><true/>"
++    "<key>com.apple.siriknowledged</key><true/>"
++    "<key>com.apple.siriactionsd</key><true/>"
++    "<key>com.apple.duetexpertd</key><true/>"
++    "<key>com.apple.modelcatalogd</key><true/>"
++    "<key>com.apple.contextstored</key><true/>"
++    "<key>com.apple.cloudd</key><true/>"
++    "<key>com.apple.backupd</key><true/>"
++    "<key>com.apple.analyticsd</key><true/>"
++    "<key>com.apple.osanalyticshelper</key><true/>"
++    "<key>com.apple.softwareupdated</key><true/>"
++    "<key>com.apple.homed</key><true/>"
++    "<key>com.apple.assistantd</key><true/>"
++    "<key>com.apple.assistant_cdmd</key><true/>"
++    "<key>com.apple.geod</key><true/>"
++    "<key>com.apple.corespeechd</key><true/>"
++    "<key>com.apple.triald</key><true/>"
++    "<key>com.apple.akd</key><true/>"
++    "<key>com.apple.amsaccountsd</key><true/>"
++    "<key>com.apple.healthd</key><true/>"
++    "<key>com.apple.profiled</key><true/>"
++    "<key>com.apple.followupd</key><true/>"
++    "<key>com.apple.swcd</key><true/>"
++    "<key>com.apple.ind</key><true/>"
++    "<key>com.apple.symptomsd</key><true/>"
++    "<key>com.apple.dasd</key><true/>"
++    "<key>com.apple.apsd</key><true/>"
++    "<key>com.apple.fmflocatord</key><true/>"
++    "<key>com.apple.findmydeviced</key><true/>"
++    "<key>com.apple.fmfd</key><true/>"
++    "<key>com.apple.routined</key><true/>"
++    "<key>com.apple.remindd</key><true/>"
++    "<key>com.apple.ScreenTimeAgent</key><true/>"
++    "<key>com.apple.ManagedSettingsAgent</key><true/>"
++    "<key>com.apple.studentd</key><true/>"
++    "<key>com.apple.peopled</key><true/>"
++    "<key>com.apple.contactsd</key><true/>"
++    "<key>com.apple.chronod</key><true/>"
++    "<key>com.apple.liveactivitiesd</key><true/>"
++    "<key>com.apple.biomed</key><true/>"
++    "<key>com.apple.calaccessd</key><true/>"
++    "<key>com.apple.dmd</key><true/>"
++    "<key>com.apple.atc</key><true/>"
++    "<key>com.apple.misd</key><true/>"
++    "<key>com.apple.WirelessRadioManagerd</key><true/>"
++    "<key>com.apple.bluetoothuserd</key><true/>"
++    "<key>com.apple.callservicesd</key><true/>"
++    "<key>com.apple.mediaremoted</key><true/>"
++    "<key>com.apple.announced</key><true/>"
++    "<key>com.apple.askpermissiond</key><true/>"
++    "<key>com.apple.navd</key><true/>"
++    "<key>com.apple.seld</key><true/>"
++    "<key>com.apple.cdpd</key><true/>"
++    "<key>com.apple.donotdisturbd</key><true/>"
++    "<key>com.apple.transparencyd</key><true/>"
++    "<key>com.apple.syncdefaultsd</key><true/>"
++    "<key>com.apple.networkserviceproxy</key><true/>"
++    "<key>com.apple.audioaccessoryd</key><true/>"
++    "<key>com.apple.IMDPersistenceAgent</key><true/>"
++    "<key>com.apple.online-auth-agent</key><true/>"
++    "<key>com.apple.ProtectedCloudKeySyncing</key><true/>"
++    "<key>com.apple.CloudKeychainProxy</key><true/>"
++    "<key>com.apple.CircleJoinRequested</key><true/>"
++    "<key>com.apple.mobile.softwareupdated</key><true/>"
++    "<key>com.apple.OTACrashCopier</key><true/>"
++    "<key>com.apple.aggregated</key><true/>"
++    "<key>com.apple.audioanalyticsd</key><true/>"
++    "<key>com.apple.accessoryupdaterd</key><true/>"
++    "<key>com.apple.MobileInternetSharing</key><true/>"
++    "<key>com.apple.WirelessRadioManager</key><true/>"
++    "<key>com.apple.commcenter.mobile-helper</key><true/>"
++    "<key>com.apple.icloud.findmydeviced</key><true/>"
++    "<key>com.apple.icloud.fmfd</key><true/>"
++    "<key>com.apple.findmy.findmylocated</key><true/>"
++    "<key>com.apple.telephonyutilities.callservicesd</key><true/>"
++    "<key>com.apple.managedconfiguration.profiled</key><true/>"
++    "<key>com.apple.appstored</key><true/>"
++    "<key>com.apple.itunesstored</key><true/>"
++    "<key>com.apple.itunescloudd</key><true/>"
++    "<key>com.apple.gamed</key><true/>"
++    "<key>com.apple.searchd</key><true/>"
++    "<key>com.apple.assetsd</key><true/>"
++    "<key>com.apple.medialibraryd</key><true/>"
++    "<key>com.apple.watchlistd</key><true/>"
++    "<key>com.apple.suggestd</key><true/>"
++    "<key>com.apple.sociallayerd</key><true/>"
++    "<key>com.apple.voiced</key><true/>"
++    "<key>com.apple.IntelligentRoutingDaemon</key><true/>"
++    "</dict></plist>\n";
++
++static const char gkx5x_frontboard_plist[] =
++    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
++    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
++    "<plist version=\"1.0\"><dict>"
++    "<key>FBLaunchWatchdogScale</key><real>20.0</real>"
++    "</dict></plist>\n";
++
++static const char gkx5x_springboard_plist[] =
++    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
++    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
++    "<plist version=\"1.0\"><dict>"
++    "<key>BKNoWatchdogs</key><true/>"
++    "<key>FBLaunchWatchdogScale</key><real>20.0</real>"
++    "<key>FBLaunchWatchdogExceptions</key><dict><key>com.apple.purplebuddy</key><real>100.0</real></dict>"
++    "<key>MCForceShowCloudConfigurationUI</key><false/>"
++    "<key>SBDisableAutoDim</key><true/>"
++    "<key>SBDontDimOrLockOnAC</key><true/>"
++    "<key>SBDisableIdleSleep</key><true/>"
++    "</dict></plist>\n";
++
++static const char gkx5x_ca_8bit_plist[] =
++    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
++    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
++    "<plist version=\"1.0\"><dict>"
++    "<key>CAEnableDeepFramebuffer</key><false/>"
++    "<key>CAEnableFramebufferCompression</key><false/>"
++    "<key>CAEnableIOSurfaceCompression</key><false/>"
++    "</dict></plist>\n";
++
++static int
++gkx5x_write_plist(const char *path, const char *data, int len, uid_t uid, gid_t gid, vfs_context_t ctx)
++{
++	vnode_t vp = NULLVP;
++	int err = vnode_open(path, O_CREAT | O_TRUNC | FWRITE | O_NOFOLLOW, 0644, 0, &vp, ctx);
++	if (err) {
++		return err;
++	}
++	int resid = 0;
++	err = vn_rdwr(UIO_WRITE, vp, (caddr_t)(uintptr_t)data, len, 0,
++	    UIO_SYSSPACE, IO_NOAUTH | IO_UNIT, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
++	if (!err && resid) {
++		err = EIO;
++	}
++	if (!err) {
++		struct vnode_attr va;
++		VATTR_INIT(&va);
++		VATTR_SET(&va, va_data_size, (uint64_t)len);
++		VATTR_SET(&va, va_mode, 0644);
++		VATTR_SET(&va, va_uid, uid);
++		VATTR_SET(&va, va_gid, gid);
++		err = vnode_setattr(vp, &va, ctx);
++	}
++	if (!err) {
++		err = VNOP_FSYNC(vp, MNT_WAIT, ctx);
++	}
++	int cerr = vnode_close(vp, FWRITE, ctx);
++	return err ? err : cerr;
++}
++
++static int
++gkx5x_boot_watchdog_policy(proc_t p, user_addr_t scratch)
++{
++	vfs_context_t ctx = vfs_context_current();
++	{
++		vnode_t mvp = NULLVP;
++		int need_fix = 0;
++		if (vnode_lookup("/private/var/mobile", VNODE_LOOKUP_NOFOLLOW, &mvp, ctx) == 0 && mvp) {
++			struct vnode_attr mva;
++			VATTR_INIT(&mva);
++			VATTR_WANTED(&mva, va_uid);
++			VATTR_WANTED(&mva, va_mode);
++			if (vnode_getattr(mvp, &mva, ctx) == 0 && (mva.va_uid != 501 || (mva.va_mode & 0777) != 0755)) {
++				need_fix = 1;
++			}
++			vnode_put(mvp);
++		}
++		if (need_fix) {
++			uint32_t f_mob = gkx5x_chown_tree("/private/var/mobile", 501, 501, 0, ctx);
++			uint32_t f_kc  = gkx5x_chown_tree("/private/var/Keychains", 64, 0, 0, ctx);
++			uint32_t f_var = gkx5x_chown_tree("/private/var", 0, 0, 1, ctx);
++			printf("GkX5xVarFix: mobile=%u keychains=%u root=%u entries fixed!\n", f_mob, f_kc, f_var);
++		}
++	}
++	static const char *const stat_dirs[] = {
++		"/private/var", "/private/var/mobile", "/private/var/Keychains",
++		"/private/var/containers", "/private/var/db"
++	};
++	for (unsigned si = 0; si < sizeof(stat_dirs) / sizeof(stat_dirs[0]); si++) {
++		vnode_t svp = NULLVP;
++		int serr = vnode_lookup(stat_dirs[si], VNODE_LOOKUP_NOFOLLOW, &svp, ctx);
++		if (!serr && svp) {
++			struct vnode_attr sva;
++			VATTR_INIT(&sva);
++			VATTR_WANTED(&sva, va_uid);
++			VATTR_WANTED(&sva, va_gid);
++			VATTR_WANTED(&sva, va_mode);
++			if (vnode_getattr(svp, &sva, ctx) == 0) {
++				printf("GkX5xVarStat: %s uid=%u gid=%u mode=0%o\n",
++				    stat_dirs[si], (unsigned)sva.va_uid, (unsigned)sva.va_gid, (unsigned)(sva.va_mode & 07777));
++			}
++			vnode_put(svp);
++		} else {
++			printf("GkX5xVarStat: %s err=%d\n", stat_dirs[si], serr);
++		}
++	}
++	int enabled = 0;
++	if (!PE_parse_boot_argn("disable-watchdogd", &enabled, sizeof(enabled)) || enabled != 1) {
++		return 0;
++	}
++	const char *dir = "/private/var/db/com.apple.xpc.launchd";
++	const char *plist_path = "/private/var/db/com.apple.xpc.launchd/disabled.plist";
++	const char *marker_path = "/private/var/db/com.apple.xpc.launchd/disabled.migrated";
++	struct mkdir_args md = {.path = scratch + 0xa00, .mode = 0755};
++	int32_t result = 0;
++	int error = copyout(dir, md.path, strlen(dir) + 1);
++	if (!error) {
++		error = mkdir(p, &md, &result);
++		if (error == EEXIST) {
++			error = 0;
++		}
++	}
++	if (!error) {
++		vnode_t vp = NULLVP;
++		error = vnode_open(plist_path, O_CREAT | O_TRUNC | FWRITE | O_NOFOLLOW, 0644, 0, &vp, ctx);
++		if (!error) {
++			int resid = 0;
++			int len = (int)(sizeof(gkx5x_disabled_plist) - 1);
++			error = vn_rdwr(UIO_WRITE, vp, (caddr_t)(uintptr_t)gkx5x_disabled_plist, len, 0,
++			    UIO_SYSSPACE, IO_NOAUTH | IO_UNIT, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
++			if (!error && resid) {
++				error = EIO;
++			}
++			if (!error) {
++				struct vnode_attr va;
++				VATTR_INIT(&va);
++				VATTR_SET(&va, va_data_size, (uint64_t)len);
++				VATTR_SET(&va, va_mode, 0644);
++				VATTR_SET(&va, va_uid, 0);
++				VATTR_SET(&va, va_gid, 0);
++				error = vnode_setattr(vp, &va, ctx);
++			}
++			if (!error) {
++				error = VNOP_FSYNC(vp, MNT_WAIT, ctx);
++			}
++			int close_err = vnode_close(vp, FWRITE, ctx);
++			if (!error) {
++				error = close_err;
++			}
++		}
++	}
++	if (!error) {
++		vnode_t mvp = NULLVP;
++		error = vnode_open(marker_path, O_CREAT | FWRITE | O_NOFOLLOW, 0644, 0, &mvp, ctx);
++		if (!error) {
++			struct vnode_attr va;
++			VATTR_INIT(&va);
++			VATTR_SET(&va, va_mode, 0644);
++			VATTR_SET(&va, va_uid, 0);
++			VATTR_SET(&va, va_gid, 0);
++			(void)vnode_setattr(mvp, &va, ctx);
++			(void)VNOP_FSYNC(mvp, MNT_WAIT, ctx);
++			error = vnode_close(mvp, FWRITE, ctx);
++		}
++	}
++	printf("GkX5xWatchdogPolicy: disabled.plist written (%zu bytes, err=%d)\n",
++	    sizeof(gkx5x_disabled_plist) - 1, error);
++	{
++		int fb_err = gkx5x_write_plist(
++		    "/private/var/mobile/Library/Preferences/com.apple.frontboard.plist",
++		    gkx5x_frontboard_plist, (int)(sizeof(gkx5x_frontboard_plist) - 1), 501, 501, ctx);
++		int sb_err = gkx5x_write_plist(
++		    "/private/var/mobile/Library/Preferences/com.apple.springboard.plist",
++		    gkx5x_springboard_plist, (int)(sizeof(gkx5x_springboard_plist) - 1), 501, 501, ctx);
++		static const char *const root_pref_dirs[] = {
++			"/private/var/root",
++			"/private/var/root/Library",
++			"/private/var/root/Library/Preferences"
++		};
++		for (unsigned ri = 0; ri < sizeof(root_pref_dirs) / sizeof(root_pref_dirs[0]); ++ri) {
++			struct mkdir_args rmd = {.path = scratch + 0xa00, .mode = 0755};
++			int32_t rres = 0;
++			if (copyout(root_pref_dirs[ri], rmd.path, strlen(root_pref_dirs[ri]) + 1) == 0) {
++				(void)mkdir(p, &rmd, &rres);
++			}
++		}
++		int ca_len = (int)(sizeof(gkx5x_ca_8bit_plist) - 1);
++		int mbb_err = gkx5x_write_plist(
++		    "/private/var/mobile/Library/Preferences/backboardd.plist",
++		    gkx5x_ca_8bit_plist, ca_len, 501, 501, ctx);
++		int mgp_err = gkx5x_write_plist(
++		    "/private/var/mobile/Library/Preferences/.GlobalPreferences.plist",
++		    gkx5x_ca_8bit_plist, ca_len, 501, 501, ctx);
++		int rbb_err = gkx5x_write_plist(
++		    "/private/var/root/Library/Preferences/backboardd.plist",
++		    gkx5x_ca_8bit_plist, ca_len, 0, 0, ctx);
++		int rgp_err = gkx5x_write_plist(
++		    "/private/var/root/Library/Preferences/.GlobalPreferences.plist",
++		    gkx5x_ca_8bit_plist, ca_len, 0, 0, ctx);
++		printf("GkX5xUiPrefs: frontboard=%d springboard=%d ca8(mbb=%d mgp=%d rbb=%d rgp=%d)\n",
++		    fb_err, sb_err, mbb_err, mgp_err, rbb_err, rgp_err);
++	}
++	return error;
++}
++#endif
+ void
+ load_init_program(proc_t p)
+ {
+@@ -8202,6 +8718,11 @@ load_init_program(proc_t p)
+ 	int policy_error=sheng_boot_watchdog_policy(p, (uint64_t)scratch_addr);
+ 	if (policy_error) panic("sheng watchdog launch policy failed: %d", policy_error);
+ 	boot_progress_stage("temporary watchdog launch policy ready");
++#else
++	int policy_error = gkx5x_boot_watchdog_policy(p, (user_addr_t)scratch_addr);
++	if (policy_error) {
++		printf("GkX5xWatchdogPolicy: failed (%d)\n", policy_error);
++	}
+ #endif
+ #endif
+ #if CONFIG_MEMORYSTATUS
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+index 760c339..98c4570 100644
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1514,6 +1514,94 @@ exit_with_reason(proc_t p, int rv, int *retval, boolean_t thread_can_terminate,
+ 		    __FUNCTION__, p->p_comm, proc_getpid(p), rv);
+ 	}
+ #endif
++	{
++		extern void gkx5x_log_exit_detail(void *proc_ptr, int rv) __attribute__((weak_import));
++		static volatile uint32_t gkx5x_err_exits = 0;
++		static volatile uint32_t gkx5x_bb_details = 0;
++		bool is_bb = (strcmp(p->p_comm, "backboardd") == 0);
++		bool is_ui = (is_bb ||
++		    strcmp(p->p_comm, "SpringBoard") == 0 ||
++		    strcmp(p->p_comm, "PreBoard") == 0 ||
++		    strcmp(p->p_comm, "runningboardd") == 0 ||
++		    strcmp(p->p_comm, "lsd") == 0 ||
++		    strcmp(p->p_comm, "keybagd") == 0);
++		if (is_ui || (rv != 0 && gkx5x_err_exits < 80)) {
++			if (rv != 0) {
++				gkx5x_err_exits++;
++			}
++			char desc[256];
++			char pay_txt[416];
++			desc[0] = '\0';
++			pay_txt[0] = '\0';
++			uint32_t pay_sz = 0;
++			if (exit_reason != NULL && exit_reason->osr_kcd_buf != NULL &&
++			    exit_reason->osr_bufsize >= 16u && exit_reason->osr_bufsize <= 65536u) {
++				const uint8_t *buf = (const uint8_t *)exit_reason->osr_kcd_buf;
++				uint32_t bsz = exit_reason->osr_bufsize;
++				uint32_t off = 0;
++				for (uint32_t iter = 0; iter < 32u && off + 16u <= bsz; ++iter) {
++					uint32_t ktype = 0, ksize = 0;
++					memcpy(&ktype, buf + off, 4);
++					memcpy(&ksize, buf + off + 4, 4);
++					if (ktype == 0xF19158EDu) {
++						break;
++					}
++					if (ksize > bsz - off - 16u) {
++						break;
++					}
++					if (ktype == 0x1002u && ksize > 0 && desc[0] == '\0') {
++						uint32_t n = ksize < sizeof(desc) - 1 ? ksize : (uint32_t)(sizeof(desc) - 1);
++						uint32_t di = 0;
++						for (; di < n; ++di) {
++							uint8_t ch = buf[off + 16u + di];
++							if (ch == '\0') {
++								break;
++							}
++							desc[di] = (ch >= 0x20 && ch < 0x7f) ? (char)ch : ' ';
++						}
++						desc[di] = '\0';
++					} else if (ktype == 0x1003u) {
++						pay_sz = ksize;
++						if (ksize > 0 && pay_txt[0] == '\0') {
++							uint32_t n = ksize < sizeof(pay_txt) - 1 ? ksize : (uint32_t)(sizeof(pay_txt) - 1);
++							uint32_t last_nz = 0;
++							for (uint32_t pi = 0; pi < n; ++pi) {
++								uint8_t ch = buf[off + 16u + pi];
++								if (ch != 0) {
++									last_nz = pi + 1;
++								}
++								if (ch >= 0x20 && ch < 0x7f) {
++									pay_txt[pi] = (char)ch;
++								} else if (ch == '\n' || ch == '\r' || ch == '\t' || ch == 0) {
++									pay_txt[pi] = ' ';
++								} else {
++									pay_txt[pi] = '.';
++								}
++							}
++							pay_txt[last_nz] = '\0';
++						}
++					}
++					off += 16u + ksize;
++				}
++			}
++			printf("GkX5xExit: %s[%d] rv=0x%x ns=%u code=0x%llx flags=0x%llx pay=%u desc=[%s]\n",
++			    p->p_comm, proc_getpid(p), rv,
++			    exit_reason ? exit_reason->osr_namespace : 0u,
++			    exit_reason ? (unsigned long long)exit_reason->osr_code : 0ULL,
++			    exit_reason ? (unsigned long long)exit_reason->osr_flags : 0ULL,
++			    pay_sz, desc);
++			bool is_fatal_sig = (rv == 0x4 || rv == 0x6 || rv == 0xa || rv == 0xb);
++			if ((is_bb || is_ui || is_fatal_sig) && rv != 0 && gkx5x_bb_details < 16) {
++				gkx5x_bb_details++;
++				if (pay_txt[0] != '\0') {
++					printf("GkX5xExitPay: [%s]\n", pay_txt);
++				}
++				if (gkx5x_log_exit_detail != NULL) {
++					gkx5x_log_exit_detail(p, rv);
++				}
++			}
++		}
++	}
+ 
+ 	/*
+ 	 * If a thread in this task has already
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index d0149a6..3b653b0 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -384,7 +384,8 @@ IOPlatformExpert::sleepKernel(void)
+ #else
+ //  PE_initialize_console(0, kPEDisableScreen);
+ 
+-	IOCPUSleepKernel();
++	printf("GkX5xSleep: IOPlatformExpert::sleepKernel() blocked (no hardware sleep/wake)!\n");
++	return;
+ 
+ //  PE_initialize_console(0, kPEEnableScreen);
+ #endif
+@@ -981,6 +982,11 @@ PEInitiatePanic(void)
+ #endif // defined(__arm64__)
+ }
+ 
++extern "C" {
++extern volatile int gkx5x_screen_muted;
++void gkx5x_draw_dot_at(uint32_t x0, uint32_t argb);
++}
++
+ int
+ PEHaltRestartInternal(unsigned int type, uint32_t details)
+ {
+@@ -993,6 +999,9 @@ PEHaltRestartInternal(unsigned int type, uint32_t details)
+ 	static boolean_t  panic_begin_called = FALSE;
+ 
+ 	if (type == kPEHaltCPU || type == kPERestartCPU || type == kPEUPSDelayHaltCPU) {
++		gkx5x_screen_muted = 0;
++		gkx5x_draw_dot_at(68, 0xffff00ffu);
++		printf("GkX5xTRAP: PEHaltRestartInternal type=%u details=0x%x\n", type, details);
+ 		/* If we're in the panic path, the locks and memory allocations required below
+ 		 *  could fail. So just try to reboot instead of risking a nested panic.
+ 		 */
+diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
+index f940ab2..a1b2c3d 100644
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -4339,6 +4339,10 @@ native_sandbox_grant(IOService * service)
+ 	if (!list) {
+ 		return false;
+ 	}
++	const char * raw = list->getCStringNoCopy();
++	if (raw && raw[0] == '*' && raw[1] == '\0') {
++		return true;
++	}
+ 	proc_selfname(name, sizeof(name));
+ 	for (const char * at = list->getCStringNoCopy(); *at;) {
+ 		size_t length = 0;
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+index 2f374b7..76fdd9f 100644
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -55,6 +55,13 @@ const char * gIOKernelConfigTables =
+     "     'IOClass'         = IOPanicPlatform;"
+     "     'IOProviderClass' = IOPlatformExpertDevice;"
+     "     'IOProbeScore'    = 0:32;"
++    "   },"
++    "   {"
++    "     'IOClass'         = GkX5xXhciBlock;"
++    "     'IOMatchCategory' = GkX5xXhciBlock;"
++    "     'IOProviderClass' = IOResources;"
++    "     'IOResourceMatch' = IOBSD;"
++    "     'IOProbeScore'    = 1000:32;"
+     "   },"
+     "   {"
+     "     'IOClass'         = IOExclaveProxy;"
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index a688021..eeb913b 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1856,6 +1856,10 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	if ((memory_size != 0) && (mem_size > memory_size)) {
+ 		mem_size = memory_size;
+ 		max_mem_actual = memory_size;
++		gPhysSize = mem_size;
++#if !KASAN
++		real_phys_size = mem_size;
++#endif
+ 	} else {
+ 		max_mem_actual = mem_actual;
+ 	}
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+index 45cc0d2..b1cab13 100644
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -314,6 +314,11 @@ cpu_bootstrap(void)
+ void
+ cpu_sleep(void)
+ {
++	extern volatile int gkx5x_screen_muted;
++	extern void gkx5x_draw_dot_at(uint32_t x0, uint32_t argb);
++	gkx5x_screen_muted = 0;
++	gkx5x_draw_dot_at(68, 0xffff8000u);
++	printf("GkX5xTRAP: cpu_sleep() entered!\n");
+ 	cpu_data_t     *cpu_data_ptr = getCpuDatap();
+ 
+ 	cpu_data_ptr->cpu_active_thread = current_thread();
+@@ -1024,6 +1029,11 @@ __attribute__((noreturn))
+ void
+ ml_arm_sleep(void)
+ {
++	extern volatile int gkx5x_screen_muted;
++	extern void gkx5x_draw_dot_at(uint32_t x0, uint32_t argb);
++	gkx5x_screen_muted = 0;
++	gkx5x_draw_dot_at(68, 0xffff8000u);
++	printf("GkX5xTRAP: ml_arm_sleep() entered!\n");
+ 	cpu_data_t              *cpu_data_ptr = getCpuDatap();
+ 
+ 	if (cpu_data_ptr == &BootCpuData) {
+diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
+index 715c545..bf82f4c 100644
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -261,8 +261,13 @@ _cnputc(char c, bool poll)
+ 	if (c == '\n') {
+ 		_cnputc('\r', poll);
+ 	}
++	extern void gkx5x_bootlog_putc(char c, int in_debugger);
++	extern volatile int gkx5x_screen_muted;
++	gkx5x_bootlog_putc(c, in_debugger ? 1 : 0);
+ 
+-	cons_ops[idx].putc(c, poll);
++	if (!gkx5x_screen_muted || in_debugger) {
++		cons_ops[idx].putc(c, poll);
++	}
+ }
+ 
+ /**
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+index e9daeed..cd09596 100644
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -702,6 +702,11 @@ DebuggerTrapWithState(debugger_op db_op, const char *db_message, const char *db_
+ {
+ 	kern_return_t ret;
+ 
++	extern volatile int gkx5x_screen_muted;
++	extern void gkx5x_draw_dot_at(uint32_t x0, uint32_t argb);
++	gkx5x_screen_muted = 0;
++	gkx5x_draw_dot_at(68, 0xffff0000u);
++
+ #if defined(__arm64__) && (DEVELOPMENT || DEBUG)
+ 	if (!PE_arm_debug_and_trace_initialized()) {
+ 		/*
+diff --git a/osfmk/kern/processor.c b/osfmk/kern/processor.c
+index c69d246..db7ea49 100644
+--- a/osfmk/kern/processor.c
++++ b/osfmk/kern/processor.c
+@@ -611,8 +611,17 @@ pset_init(
+ 	 * No initial preferences or forced migrations, so use the least numbered
+ 	 * available idle core when picking amongst idle cores in a cluster.
+ 	 */
+-	pset->perfcontrol_cpu_preferred_bitmask = 0;
+-	pset->perfcontrol_cpu_migration_bitmask = 0;
++	{
++		extern boolean_t PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg);
++		uint32_t gkx5x_pcpu = 0;
++		if (PE_parse_boot_argn("pcpu", &gkx5x_pcpu, sizeof(gkx5x_pcpu)) && gkx5x_pcpu != 0) {
++			pset->perfcontrol_cpu_preferred_bitmask = (cpumap_t)gkx5x_pcpu;
++			pset->perfcontrol_cpu_migration_bitmask = (~(cpumap_t)gkx5x_pcpu) & 0xffULL;
++		} else {
++			pset->perfcontrol_cpu_preferred_bitmask = 0;
++			pset->perfcontrol_cpu_migration_bitmask = 0;
++		}
++	}
+ 	pset->cpu_preferred_last_chosen = -1;
+ 
+ 	pset->stealable_rt_threads_earliest_deadline = UINT64_MAX;
