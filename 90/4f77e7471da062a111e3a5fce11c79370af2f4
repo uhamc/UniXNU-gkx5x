@@ -1,0 +1,14 @@
+scripts/make-usb-phase1-esp.sh
+  h_e156cffd000999 1-161
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.16",
+  "base_commit_sha": "904f77e7471da062a111e3a5fce11c79370af2f4",
+  "prompts": {},
+  "humans": {
+    "h_e156cffd000999": {
+      "author": "uhamc <uhamc@foxmail.com>"
+    }
+  }
+}
