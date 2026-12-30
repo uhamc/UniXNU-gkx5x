@@ -1013,7 +1013,7 @@ static void bootlog_locate_usb(XhciState *x) {
 
     uint64_t start_lba = data_lba + static_cast<uint64_t>(log_clus - 2) * spc;
     if (!xhci_rw_raw(x, start_lba, 1, sec, true)) return;
-    if (memcmp(sec, "GKX5X_BOOTLOG_1", 16) != 0 && memcmp(sec, "=== GKX5X BOOT ", 16) != 0) {
+    if (memcmp(sec, "GKX5X_BOOTLOG_1", 15) != 0 && memcmp(sec, "=== GKX5X BOOT ", 15) != 0) {
         printf("GkX5xBootLog: BOOTLOG.TXT magic mismatch, disabled\n");
         return;
     }
@@ -1619,6 +1619,28 @@ int native_verified_block_manifest_sha384(dev_t device, const char *uuid, uint8_
     return ok ? 1 : 0;
 }
 
+static IOService *find_media_by_name_on_gkx5x(const char *wanted_name) {
+    if (!wanted_name || !g_gkx5x_block) return nullptr;
+    OSDictionary *matching = IOService::serviceMatching("IOMedia");
+    if (!matching) return nullptr;
+    OSIterator *it = IOService::getMatchingServices(matching);
+    matching->release();
+    if (!it) return nullptr;
+    IOService *found = nullptr;
+    while (OSObject *obj = it->getNextObject()) {
+        IOService *media = OSDynamicCast(IOService, obj);
+        if (!media || !media_belongs_to_gkx5x(media)) continue;
+        const char *nm = media->getName();
+        if (nm && strcmp(nm, wanted_name) == 0) {
+            media->retain();
+            found = media;
+            break;
+        }
+    }
+    it->release();
+    return found;
+}
+
 int native_ram_block_volume_seed(const char *uuid, dev_t *device, char *path, size_t size,
                                  uint64_t *base, uint64_t *bytes, uint8_t digest[32]) {
     if (!uuid || !device || !path || size < 6 || !base || !bytes || !digest) return 0;
@@ -1628,6 +1650,12 @@ int native_ram_block_volume_seed(const char *uuid, dev_t *device, char *path, si
     *bytes = 0;
     memset(digest, 0, 32);
     IOService *media = wait_media_by_uuid(uuid);
+    if (!media) {
+        media = find_media_by_name_on_gkx5x("Data");
+        if (media) {
+            printf("GkX5xXhciBlock: Data volume fallback matched by name 'Data'\n");
+        }
+    }
     if (!media) {
         printf("GkX5xXhciBlock: Data volume %s not found\n", uuid);
         return 0;
