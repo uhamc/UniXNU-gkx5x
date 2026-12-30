@@ -1,0 +1,30 @@
+.github/workflows/macos-kernel.yml
+  h_e156cffd000999 42,46-58
+board.toml
+  h_e156cffd000999 34-35,106
+configs/gkx5x_defconfig
+  h_e156cffd000999 2-4,26-28,31
+patches/drivers/armcpu-timer-intid.patch
+  h_e156cffd000999 9-15,87-88,107,118
+patches/xnu/native-verbose-video-console.patch
+  h_e156cffd000999 1-51
+patches/xnu/zzz-gkx5x-xhci-personality.patch
+  h_e156cffd000999 1-816
+scripts/build-gkx5x-display.py
+  h_e156cffd000999 1-2356
+scripts/build-gkx5x-shim.py
+  h_e156cffd000999 1-1632
+unixnu.lock
+  h_e156cffd000999 1-25
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.16",
+  "base_commit_sha": "3bfea57e2bc97fdae1e5c079136e720388ad0066",
+  "prompts": {},
+  "humans": {
+    "h_e156cffd000999": {
+      "author": "uhamc <uhamc@foxmail.com>"
+    }
+  }
+}
