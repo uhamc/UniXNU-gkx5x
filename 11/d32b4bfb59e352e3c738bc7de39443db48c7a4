@@ -1,0 +1,16 @@
+efi/GkX5xProbe/GkX5xProbe.c
+  h_e156cffd000999 653-658,664-665,675-676,681
+patches/drivers/darwinboot-gop-handles.patch
+  h_e156cffd000999 2,5,87-89,91-97,99-107,131,184,194,206,214,222-248,264
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.16",
+  "base_commit_sha": "11d32b4bfb59e352e3c738bc7de39443db48c7a4",
+  "prompts": {},
+  "humans": {
+    "h_e156cffd000999": {
+      "author": "uhamc <uhamc@foxmail.com>"
+    }
+  }
+}
