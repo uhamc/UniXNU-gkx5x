@@ -1,0 +1,14 @@
+README.md
+  h_e156cffd000999 14-15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.16",
+  "base_commit_sha": "c01b48727643daa03e157c6a27ad1ea50bbbbfdc",
+  "prompts": {},
+  "humans": {
+    "h_e156cffd000999": {
+      "author": "uhamc <uhamc@foxmail.com>"
+    }
+  }
+}
