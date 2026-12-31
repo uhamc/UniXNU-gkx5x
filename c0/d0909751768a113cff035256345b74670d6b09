@@ -1,0 +1,20 @@
+drivers/GkX5xGpuProbe.cpp
+  h_e156cffd000999 281-325,328,330-333,336
+patches/drivers/gopframebuffer-fb-rotate.patch
+  h_e156cffd000999 2,5,42-54,77,92,101,110,121,146
+scripts/build-gkx5x-display.py
+  h_e156cffd000999 915-917,920-930,1102-1104,1107,1117-1124,1215-1216
+scripts/build-gkx5x-shim.py
+  h_e156cffd000999 1506-1541
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.16",
+  "base_commit_sha": "c0d0909751768a113cff035256345b74670d6b09",
+  "prompts": {},
+  "humans": {
+    "h_e156cffd000999": {
+      "author": "uhamc <uhamc@foxmail.com>"
+    }
+  }
+}
