@@ -1198,7 +1198,7 @@ static void gkx5x_bootlog_flusher(void *, wait_result_t) {
                        psc, li);
             }
         }
-        if ((secs % 15u) == 0u && g_bootlog_gate && g_bootlog_start_lba &&
+        if ((secs % 5u) == 0u && g_bootlog_gate && g_bootlog_start_lba &&
             __atomic_load_n(&g_bootlog_len, __ATOMIC_ACQUIRE) > g_bootlog_flushed) {
             gkx5x_hb_in_gate = 1;
             if (IOLockTryLock(g_bootlog_gate)) {
@@ -1402,41 +1402,50 @@ static void hid_parse_rdesc(HidEp *ep, const uint8_t *desc, uint16_t len) {
                 bool is_var  = (uval & 2u) != 0;
                 if (is_data && rsize > 0 && rcnt > 0) {
                     if (app_up == 0x01 && app_u == 0x06) {
-                        ep->has_kbd = true;
-                        ep->kbd_rid = rid;
                         if (up == 0x07 && rsize == 1 && rcnt == 8 && ((has_umin && umin == 0xe0) || (nusages && usages[0] == 0xe0))) {
-                            ep->kbd_mod_bit = bit_cur;
+                            if (!ep->has_kbd) {
+                                ep->has_kbd = true;
+                                ep->kbd_rid = rid;
+                                ep->kbd_mod_bit = bit_cur;
+                            }
                         } else if (up == 0x07 && rsize == 8 && rcnt >= 6 && !is_var) {
-                            ep->kbd_keys_bit = bit_cur;
-                            ep->kbd_keys_cnt = static_cast<uint8_t>(rcnt > 6 ? 6 : rcnt);
+                            if (!ep->has_kbd || ep->kbd_rid == rid) {
+                                ep->has_kbd = true;
+                                ep->kbd_rid = rid;
+                                ep->kbd_keys_bit = bit_cur;
+                                ep->kbd_keys_cnt = static_cast<uint8_t>(rcnt > 6 ? 6 : rcnt);
+                            }
                         }
                     } else if (app_up == 0x01 && (app_u == 0x02 || app_u == 0x01)) {
-                        ep->has_mouse = true;
-                        ep->mouse_rid = rid;
-                        if (up == 0x09 && !ep->m_btn.valid) {
-                            ep->m_btn = { true, bit_cur, static_cast<uint8_t>(rsize), static_cast<uint8_t>(rcnt > 8 ? 8 : rcnt), lmax };
-                        } else if (up == 0x01 && is_var) {
-                            for (uint32_t k = 0; k < rcnt; ++k) {
-                                uint16_t u = (k < nusages) ? usages[k] : (has_umin ? static_cast<uint16_t>(umin + k) : 0u);
-                                uint16_t bo = static_cast<uint16_t>(bit_cur + k * rsize);
-                                if (u == 0x30 && !ep->m_x.valid) ep->m_x = { true, bo, static_cast<uint8_t>(rsize), 1, lmax };
-                                else if (u == 0x31 && !ep->m_y.valid) ep->m_y = { true, bo, static_cast<uint8_t>(rsize), 1, lmax };
-                                else if (u == 0x38 && !ep->m_w.valid) ep->m_w = { true, bo, static_cast<uint8_t>(rsize), 1, lmax };
+                        if (!ep->has_mouse || ep->mouse_rid == rid) {
+                            if (up == 0x09 && !ep->m_btn.valid) {
+                                ep->has_mouse = true;
+                                ep->mouse_rid = rid;
+                                ep->m_btn = { true, bit_cur, static_cast<uint8_t>(rsize), static_cast<uint8_t>(rcnt > 8 ? 8 : rcnt), lmax };
+                            } else if (up == 0x01 && is_var) {
+                                for (uint32_t k = 0; k < rcnt; ++k) {
+                                    uint16_t u = (k < nusages) ? usages[k] : (has_umin ? static_cast<uint16_t>(umin + k) : 0u);
+                                    uint16_t bo = static_cast<uint16_t>(bit_cur + k * rsize);
+                                    if (u == 0x30 && !ep->m_x.valid) { ep->has_mouse = true; ep->mouse_rid = rid; ep->m_x = { true, bo, static_cast<uint8_t>(rsize), 1, lmax }; }
+                                    else if (u == 0x31 && !ep->m_y.valid) { ep->has_mouse = true; ep->mouse_rid = rid; ep->m_y = { true, bo, static_cast<uint8_t>(rsize), 1, lmax }; }
+                                    else if (u == 0x38 && !ep->m_w.valid) { ep->has_mouse = true; ep->mouse_rid = rid; ep->m_w = { true, bo, static_cast<uint8_t>(rsize), 1, lmax }; }
+                                }
                             }
                         }
                     } else if (app_up == 0x0d && (app_u == 0x05 || app_u == 0x04)) {
-                        ep->has_ptp = true;
-                        ep->ptp_rid = rid;
-                        if (up == 0x09 && !ep->p_btn.valid) {
-                            ep->p_btn = { true, bit_cur, static_cast<uint8_t>(rsize), static_cast<uint8_t>(rcnt > 3 ? 3 : rcnt), lmax };
-                        } else if (is_var) {
-                            for (uint32_t k = 0; k < rcnt; ++k) {
-                                uint16_t u = (k < nusages) ? usages[k] : (has_umin ? static_cast<uint16_t>(umin + k) : 0u);
-                                uint16_t bo = static_cast<uint16_t>(bit_cur + k * rsize);
-                                if (up == 0x0d && u == 0x42 && !ep->p_tip.valid) ep->p_tip = { true, bo, static_cast<uint8_t>(rsize), 1, lmax };
-                                else if (up == 0x0d && u == 0x54 && !ep->p_cnt.valid) ep->p_cnt = { true, bo, static_cast<uint8_t>(rsize), 1, lmax };
-                                else if (up == 0x01 && u == 0x30 && !ep->p_x.valid) ep->p_x = { true, bo, static_cast<uint8_t>(rsize), 1, lmax > 0 ? lmax : 1000 };
-                                else if (up == 0x01 && u == 0x31 && !ep->p_y.valid) ep->p_y = { true, bo, static_cast<uint8_t>(rsize), 1, lmax > 0 ? lmax : 1000 };
+                        if (!ep->has_ptp || ep->ptp_rid == rid) {
+                            if (up == 0x09 && !ep->p_btn.valid) {
+                                ep->has_ptp = true; ep->ptp_rid = rid;
+                                ep->p_btn = { true, bit_cur, static_cast<uint8_t>(rsize), static_cast<uint8_t>(rcnt > 3 ? 3 : rcnt), lmax };
+                            } else if (is_var) {
+                                for (uint32_t k = 0; k < rcnt; ++k) {
+                                    uint16_t u = (k < nusages) ? usages[k] : (has_umin ? static_cast<uint16_t>(umin + k) : 0u);
+                                    uint16_t bo = static_cast<uint16_t>(bit_cur + k * rsize);
+                                    if (up == 0x0d && u == 0x42 && !ep->p_tip.valid) { ep->has_ptp = true; ep->ptp_rid = rid; ep->p_tip = { true, bo, static_cast<uint8_t>(rsize), 1, lmax }; }
+                                    else if (up == 0x0d && u == 0x54 && !ep->p_cnt.valid) { ep->has_ptp = true; ep->ptp_rid = rid; ep->p_cnt = { true, bo, static_cast<uint8_t>(rsize), 1, lmax }; }
+                                    else if (up == 0x01 && u == 0x30 && !ep->p_x.valid) { ep->has_ptp = true; ep->ptp_rid = rid; ep->p_x = { true, bo, static_cast<uint8_t>(rsize), 1, lmax > 0 ? lmax : 1000 }; }
+                                    else if (up == 0x01 && u == 0x31 && !ep->p_y.valid) { ep->has_ptp = true; ep->ptp_rid = rid; ep->p_y = { true, bo, static_cast<uint8_t>(rsize), 1, lmax > 0 ? lmax : 1000 }; }
+                                }
                             }
                         }
                     }
@@ -1863,22 +1872,26 @@ static void hid_enum_device(HidXhci *c, uint32_t root_port, uint32_t route,
         hid_ctrl_xfer(c, slot, 0x21, 0x0a, 0, ep->intf, 0, nullptr); // SET_IDLE(0)
 
         uint16_t rlen = ifs[i].rdesc_len;
-        if (rlen > 512) rlen = 512;
-        uint8_t rdesc[512] = {};
+        if (rlen > 1024) rlen = 1024;
+        uint8_t rdesc[1024] = {};
         bool got_rdesc = hid_ctrl_xfer(c, slot, 0x81, 0x06, 0x2200, ep->intf, rlen, rdesc);
         if (got_rdesc) hid_parse_rdesc(ep, rdesc, rlen);
 
-        // Use Boot Protocol ONLY for single-role boot keyboards/mice (preserve multi-collection Huawei 12D1:10B8!).
-        if (ifs[i].subcls == 1 && ifs[i].proto == 1 && !ep->has_mouse && !ep->has_ptp) {
+        // Use Boot Protocol ONLY for single-collection devices without Report IDs.
+        if (!ep->uses_rid && ifs[i].subcls == 1 && ifs[i].proto == 1 && !ep->has_mouse && !ep->has_ptp) {
             if (hid_ctrl_xfer(c, slot, 0x21, 0x0b, 0, ep->intf, 0, nullptr)) ep->mode = 1;
-        } else if (ifs[i].subcls == 1 && ifs[i].proto == 2 && !ep->has_kbd && !ep->has_ptp) {
+        } else if (!ep->uses_rid && ifs[i].subcls == 1 && ifs[i].proto == 2 && !ep->has_kbd && !ep->has_ptp) {
             if (hid_ctrl_xfer(c, slot, 0x21, 0x0b, 0, ep->intf, 0, nullptr)) ep->mode = 2;
         }
         ep->active = true;
-        printf("GkX5xUsbHid: ARMED %04x:%04x if=%u sc=%u pr=%u ep=0x%02x mps=%u mode=%u rd=%u kbd=%u(id=%u) mou=%u(id=%u) ptp=%u(id=%u)\n",
+        printf("GkX5xUsbHid: ARMED %04x:%04x if=%u sc=%u pr=%u ep=0x%02x mps=%u mode=%u rd=%u/%u rid=%u kbd=%u(id=%u m=%u k=%u/%u) mou=%u(id=%u b=%u x=%u/%u y=%u/%u w=%u/%u) ptp=%u(id=%u t=%u x=%u/%u y=%u/%u)\n",
                vid, pid, ep->intf, ifs[i].subcls, ifs[i].proto, ifs[i].ep_addr, ep->mps, ep->mode,
-               got_rdesc ? rlen : 0u, ep->has_kbd ? 1u : 0u, ep->kbd_rid,
-               ep->has_mouse ? 1u : 0u, ep->mouse_rid, ep->has_ptp ? 1u : 0u, ep->ptp_rid);
+               got_rdesc ? rlen : 0u, ifs[i].rdesc_len, ep->uses_rid ? 1u : 0u,
+               ep->has_kbd ? 1u : 0u, ep->kbd_rid, ep->kbd_mod_bit, ep->kbd_keys_bit, ep->kbd_keys_cnt,
+               ep->has_mouse ? 1u : 0u, ep->mouse_rid, ep->m_btn.bit_off, ep->m_x.bit_off, ep->m_x.bit_sz,
+               ep->m_y.bit_off, ep->m_y.bit_sz, ep->m_w.bit_off, ep->m_w.bit_sz,
+               ep->has_ptp ? 1u : 0u, ep->ptp_rid, ep->p_tip.bit_off, ep->p_x.bit_off, ep->p_x.bit_sz,
+               ep->p_y.bit_off, ep->p_y.bit_sz);
         hid_arm_ep(c, ep);
     }
 }
@@ -2071,6 +2084,24 @@ static void gkx5x_usb_hid_thread(void *, wait_result_t) {
         if ((ticks & 255u) == 0u) {
             for (uint32_t ci = 0; ci < nctrl; ++ci) {
                 hid_scan_ports(&g_hid_xhci[ci]);
+            }
+        }
+        if (ticks == 2000u || ticks == 6000u) {
+            for (uint32_t ci = 0; ci < nctrl; ++ci) {
+                HidXhci *c = &g_hid_xhci[ci];
+                if (!c->ready) continue;
+                uint32_t sts = mmio32(c->op, 0x04);
+                uint32_t p2 = c->max_ports >= 2 ? mmio32(c->op, 0x410) : 0u;
+                printf("GkX5xUsbHid: stat[%u] 0x%lx sts=0x%x p2=0x%x deq=%u eps=%u",
+                       ci, (unsigned long)c->phys_base, sts, p2, c->evt_deq, c->num_eps);
+                for (uint32_t ei = 0; ei < c->num_eps; ++ei) {
+                    HidEp *ep = &c->eps[ei];
+                    uint32_t dctx_off = kHOffDevCtx0 + (ep->slot - 1) * 4096u + ep->dci * c->ctx_size;
+                    dcache_civac(c->arena_v + dctx_off, c->ctx_size);
+                    uint32_t epst = *reinterpret_cast<uint32_t *>(c->arena_v + dctx_off) & 7u;
+                    printf(" [if%u:act=%u,st=%u,pkts=%u]", ep->intf, ep->active ? 1u : 0u, epst, ep->pkt_count);
+                }
+                printf("\n");
             }
         }
     }

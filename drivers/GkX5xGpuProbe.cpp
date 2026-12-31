@@ -267,6 +267,8 @@ static void run_probe(uint32_t mode) {
            rd32(gpucc_va, kGpuccPll0Mode), rd32(gpucc_va, kGpuccPll0LVal));
 
     if ((cx_gdscr & (1u << 31)) || (cx_hwctrl & (1u << 31))) {
+        printf("GkX5xGpu: [M2] CX ON (gpu_cc_ahb=0x%x), reading SMMU @ 0x%lx...\n",
+               rd32(gpucc_va, 0x1078), static_cast<unsigned long>(kPhysSmmu));
         uintptr_t smmu_va = ml_io_map(kPhysSmmu, kSizeSmmu);
         if (smmu_va) dump_smmu_ro(smmu_va);
     } else {

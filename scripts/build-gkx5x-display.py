@@ -683,6 +683,9 @@ static void install(IORegistryEntry *driver) {
 
 // NOTE: SDM850 I2C-HID touch (SE5) and SPMI button probes are omitted on SC8180XP (GK-X5X).
 
+static IORegistryEntry *volatile g_usb_kbd_entry = nullptr;
+static IORegistryEntry *volatile g_usb_mouse_entry = nullptr;
+
 class GkX5xHidInput : public IOHIDDevice {
     OSDeclareDefaultStructors(GkX5xHidInput)
     IOWorkLoop *inputLoop = nullptr;
@@ -908,6 +911,17 @@ class GkX5xHidInput : public IOHIDDevice {
             publishDigitizer(self->cachedDriver, self);
             printf("GkX5xHID: re-published digitizer usage pair on %p\n", self->cachedDriver);
         }
+        {
+            static bool usbLogged = false;
+            if (!usbLogged && g_usb_kbd_entry && g_usb_mouse_entry) {
+                IORegistryEntry *kd = findEventDriver(g_usb_kbd_entry, 4);
+                IORegistryEntry *md = findEventDriver(g_usb_mouse_entry, 4);
+                if (kd || md) {
+                    printf("GkX5xHID: UsbHid EventDriver kbd=%p mouse=%p\n", kd, md);
+                    if (kd && md) usbLogged = true;
+                }
+            }
+        }
 
         if (!self->unlockEnabled || self->unlockDone) {
             source->setTimeoutMS(2000);
@@ -1107,14 +1121,13 @@ public:
     bool start(IOService *provider) override {
         lock = IOLockAlloc();
         if (!lock) return false;
+        setProperty("HIDDefaultBehavior", kOSBooleanTrue);
         setProperty("Transport", "USB");
         setProperty("Product", isMouse ? "GkX5x USB Mouse" : "GkX5x USB Keyboard");
         setProperty("VendorID", static_cast<unsigned long long>(0x12d1u), 32);
         setProperty("ProductID", static_cast<unsigned long long>(isMouse ? 0x10b9u : 0x10b8u), 32);
         setProperty("PrimaryUsagePage", static_cast<unsigned long long>(0x01u), 32);
         setProperty("PrimaryUsage", static_cast<unsigned long long>(isMouse ? 0x02u : 0x06u), 32);
-        setProperty("Built-In", kOSBooleanFalse);
-        setProperty("DisplayIntegrated", kOSBooleanFalse);
         if (!IOHIDDevice::start(provider)) return false;
         return true;
     }
@@ -1265,6 +1278,7 @@ extern "C" void gkx5x_hid_input_probe(void) {
         ukbd->setMouseMode(false);
         if (ukbd->init() && ukbd->attach(resource) && ukbd->start(resource)) {
             __atomic_store_n(&g_usb_kbd_dev, ukbd, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_usb_kbd_entry, static_cast<IORegistryEntry *>(ukbd), __ATOMIC_RELEASE);
             printf("GkX5xHID: GkX5xUsbHid (Keyboard) published!\n");
         } else {
             ukbd->detach(resource);
@@ -1276,6 +1290,7 @@ extern "C" void gkx5x_hid_input_probe(void) {
         umouse->setMouseMode(true);
         if (umouse->init() && umouse->attach(resource) && umouse->start(resource)) {
             __atomic_store_n(&g_usb_mouse_dev, umouse, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_usb_mouse_entry, static_cast<IORegistryEntry *>(umouse), __ATOMIC_RELEASE);
             printf("GkX5xHID: GkX5xUsbHid (Mouse/Pointer) published!\n");
         } else {
             umouse->detach(resource);
