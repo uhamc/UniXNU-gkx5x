@@ -1503,13 +1503,42 @@ static void hid_dispatch_report(HidEp *ep, const uint8_t *data, uint32_t len) {
     }
 
     if (ep->has_mouse && rid == ep->mouse_rid && &gkx5x_hid_post_mouse) {
-        uint8_t btn = ep->m_btn.valid
-            ? static_cast<uint8_t>(hid_extract_u32(pay, plen, ep->m_btn.bit_off, static_cast<uint8_t>(ep->m_btn.bit_sz * ep->m_btn.count)))
-            : 0u;
-        int32_t dx = ep->m_x.valid ? hid_extract_s32(pay, plen, ep->m_x.bit_off, ep->m_x.bit_sz) : 0;
-        int32_t dy = ep->m_y.valid ? hid_extract_s32(pay, plen, ep->m_y.bit_off, ep->m_y.bit_sz) : 0;
-        int32_t wh = ep->m_w.valid ? hid_extract_s32(pay, plen, ep->m_w.bit_off, ep->m_w.bit_sz) : 0;
-        gkx5x_hid_post_mouse(btn, clamp_i8(dx), clamp_i8(dy), clamp_i8(wh));
+        // Compute single report byte size so concatenated multi-report packets
+        // (e.g. Huawei 12d1:10b8 if=2 sending 12 bytes = 2x 6-byte Report ID 0x0c) are ALL processed!
+        uint32_t max_bit = 0;
+        if (ep->m_btn.valid) { uint32_t e = ep->m_btn.bit_off + ep->m_btn.bit_sz * ep->m_btn.count; if (e > max_bit) max_bit = e; }
+        if (ep->m_x.valid)   { uint32_t e = ep->m_x.bit_off + ep->m_x.bit_sz; if (e > max_bit) max_bit = e; }
+        if (ep->m_y.valid)   { uint32_t e = ep->m_y.bit_off + ep->m_y.bit_sz; if (e > max_bit) max_bit = e; }
+        if (ep->m_w.valid)   { uint32_t e = ep->m_w.bit_off + ep->m_w.bit_sz; if (e > max_bit) max_bit = e; }
+        uint32_t chunk_sz = (ep->uses_rid ? 1u : 0u) + ((max_bit + 7u) / 8u);
+        if (chunk_sz < 3u || chunk_sz > len) chunk_sz = len;
+
+        int32_t sum_dx = 0, sum_dy = 0, sum_wh = 0;
+        uint8_t last_btn = 0;
+        bool have_btn = false;
+        for (uint32_t off = 0; off + chunk_sz <= len; off += chunk_sz) {
+            if (ep->uses_rid && data[off] != ep->mouse_rid) break;
+            const uint8_t *cpay = ep->uses_rid ? (data + off + 1) : (data + off);
+            uint32_t cplen = ep->uses_rid ? (chunk_sz - 1u) : chunk_sz;
+            uint8_t btn = ep->m_btn.valid
+                ? static_cast<uint8_t>(hid_extract_u32(cpay, cplen, ep->m_btn.bit_off, static_cast<uint8_t>(ep->m_btn.bit_sz * ep->m_btn.count)))
+                : 0u;
+            int32_t dx = ep->m_x.valid ? hid_extract_s32(cpay, cplen, ep->m_x.bit_off, ep->m_x.bit_sz) : 0;
+            int32_t dy = ep->m_y.valid ? hid_extract_s32(cpay, cplen, ep->m_y.bit_off, ep->m_y.bit_sz) : 0;
+            int32_t wh = ep->m_w.valid ? hid_extract_s32(cpay, cplen, ep->m_w.bit_off, ep->m_w.bit_sz) : 0;
+            if (have_btn && btn != last_btn) {
+                gkx5x_hid_post_mouse(last_btn, clamp_i8(sum_dx), clamp_i8(sum_dy), clamp_i8(sum_wh));
+                sum_dx = sum_dy = sum_wh = 0;
+            }
+            last_btn = btn;
+            have_btn = true;
+            sum_dx += dx;
+            sum_dy += dy;
+            sum_wh += wh;
+        }
+        if (have_btn) {
+            gkx5x_hid_post_mouse(last_btn, clamp_i8(sum_dx), clamp_i8(sum_dy), clamp_i8(sum_wh));
+        }
         return;
     }
 

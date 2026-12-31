@@ -912,13 +912,22 @@ class GkX5xHidInput : public IOHIDDevice {
             printf("GkX5xHID: re-published digitizer usage pair on %p\n", self->cachedDriver);
         }
         {
-            static bool usbLogged = false;
-            if (!usbLogged && g_usb_kbd_entry && g_usb_mouse_entry) {
+            static uint32_t usbCheckTicks = 0;
+            static bool usbDone = false;
+            if (!usbDone && g_usb_kbd_entry && g_usb_mouse_entry) {
                 IORegistryEntry *kd = findEventDriver(g_usb_kbd_entry, 4);
                 IORegistryEntry *md = findEventDriver(g_usb_mouse_entry, 4);
-                if (kd || md) {
-                    printf("GkX5xHID: UsbHid EventDriver kbd=%p mouse=%p\n", kd, md);
-                    if (kd && md) usbLogged = true;
+                if (md) {
+                    md->setProperty("PrimaryUsagePage", static_cast<unsigned long long>(0x01u), 32);
+                    md->setProperty("PrimaryUsage", static_cast<unsigned long long>(0x02u), 32);
+                    if (IORegistryEntry *miface = md->getParentEntry(gIOServicePlane)) {
+                        miface->setProperty("PrimaryUsagePage", static_cast<unsigned long long>(0x01u), 32);
+                        miface->setProperty("PrimaryUsage", static_cast<unsigned long long>(0x02u), 32);
+                    }
+                }
+                if ((kd && md) || ++usbCheckTicks == 4u) {
+                    printf("GkX5xHID: UsbHid EventDriver kbd=%p mouse=%p (ticks=%u)\n", kd, md, usbCheckTicks);
+                    if (kd && md) usbDone = true;
                 }
             }
         }
@@ -1090,9 +1099,12 @@ static const uint8_t kGkX5xUsbKbdReportDesc[] = {
     0xc0
 };
 
-// Standard 5-button Relative Mouse + Wheel Report Descriptor (no Report ID: 4 bytes [btn, dx, dy, wheel]).
+// Standard 5-button Relative Mouse + Wheel Report Descriptor (Report ID 1: 5 bytes [1, btn, dx, dy, wheel])
+// plus a minimal Keyboard collection (Report ID 2) so iPadOS 17 IOHIDEventDriver matches immediately
+// without hitting IOMatchDefer (which blocks pure mouse personalities when DriverKit isn't active).
 static const uint8_t kGkX5xUsbMouseReportDesc[] = {
     0x05, 0x01, 0x09, 0x02, 0xa1, 0x01,
+      0x85, 0x01,
       0x09, 0x01, 0xa1, 0x00,
         0x05, 0x09, 0x19, 0x01, 0x29, 0x05,
         0x15, 0x00, 0x25, 0x01,
@@ -1102,6 +1114,14 @@ static const uint8_t kGkX5xUsbMouseReportDesc[] = {
         0x15, 0x81, 0x25, 0x7f,
         0x75, 0x08, 0x95, 0x03, 0x81, 0x06,
       0xc0,
+    0xc0,
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01,
+      0x85, 0x02,
+      0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01,
+      0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+      0x75, 0x08, 0x95, 0x01, 0x81, 0x03,
+      0x19, 0x00, 0x29, 0x65, 0x15, 0x00, 0x25, 0x65,
+      0x75, 0x08, 0x95, 0x06, 0x81, 0x00,
     0xc0
 };
 
@@ -1192,7 +1212,8 @@ extern "C" void gkx5x_hid_post_consumer(uint8_t bits) {
 extern "C" void gkx5x_hid_post_mouse(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel) {
     GkX5xUsbHid *dev = __atomic_load_n(&g_usb_mouse_dev, __ATOMIC_ACQUIRE);
     if (!dev) return;
-    uint8_t buf[4] = {
+    uint8_t buf[5] = {
+        1u,
         static_cast<uint8_t>(buttons & 0x1fu),
         static_cast<uint8_t>(dx),
         static_cast<uint8_t>(dy),

@@ -278,24 +278,62 @@ static void run_probe(uint32_t mode) {
 
     if (mode < 3) return;
 
-    // ---- Stage 3: Read GMU + GPU RBBM (only if GX GDSC is already on) ----
+    // ---- Stage 3: Enable GMU 200 MHz clock (GPUCC RCG2 + CX_GMU_CLK + CXO) and probe GMU + RSCC ----
+    auto rcg2_set = [&](uint32_t rcgr, uint32_t sel, uint32_t hid) -> bool {
+        uint32_t cmd = rd32(gpucc_va, rcgr);
+        wr32(gpucc_va, rcgr, cmd | (1u << 1)); // ROOT_EN
+        bool ok = false;
+        for (int i = 0; i < 500; ++i) {
+            cmd = rd32(gpucc_va, rcgr);
+            if (!(cmd & (1u << 31))) { ok = true; break; }
+            delay(1);
+        }
+        if (!ok) return false;
+        uint32_t cfg = rd32(gpucc_va, rcgr + 4);
+        cfg = (cfg & ~0x71fu) | ((sel & 7u) << 8) | (hid & 0x1fu);
+        wr32(gpucc_va, rcgr + 4, cfg);
+        cmd = rd32(gpucc_va, rcgr);
+        wr32(gpucc_va, rcgr, cmd | 1u); // UPDATE
+        ok = false;
+        for (int i = 0; i < 500; ++i) {
+            cmd = rd32(gpucc_va, rcgr);
+            if (!(cmd & 1u)) { ok = true; break; }
+            delay(1);
+        }
+        if (!ok) return false;
+        wr32(gpucc_va, rcgr, cmd & ~(1u << 1));
+        return true;
+    };
+
+    bool rcg_ok = rcg2_set(kGpuccGmuRcgr, 6u, 2u); // 200 MHz from GPLL0_OUT_MAIN_DIV
+    if (!rcg_ok) {
+        rcg_ok = rcg2_set(kGpuccGmuRcgr, 0u, 0u);  // fallback 19.2 MHz BI_TCXO
+    }
+    uint32_t cx_gmu = rd32(gpucc_va, kGpuccCxGmuClk);
+    cx_gmu = (cx_gmu & ~0xff0u) | (0xfu << 8) | (0xfu << 4);
+    wr32(gpucc_va, kGpuccCxGmuClk, cx_gmu | 1u);
+    wr32(gpucc_va, kGpuccCxoClk, rd32(gpucc_va, kGpuccCxoClk) | 1u);
+    bool gmu_clk_ok = false;
+    for (int i = 0; i < 500; ++i) {
+        if ((rd32(gpucc_va, kGpuccCxGmuClk) & (1u << 31)) == 0) { gmu_clk_ok = true; break; }
+        delay(1);
+    }
+    printf("GkX5xGpu: [M3] rcg_ok=%u gmu_clk_ok=%u cx_gmu=0x%x cxo=0x%x rcg=0x%x\n",
+           rcg_ok ? 1u : 0u, gmu_clk_ok ? 1u : 0u,
+           rd32(gpucc_va, kGpuccCxGmuClk), rd32(gpucc_va, kGpuccCxoClk), rd32(gpucc_va, kGpuccGmuRcgr));
+    if (!gmu_clk_ok) return;
+
     uintptr_t gmu_va = ml_io_map(kPhysGmu, kSizeGmu);
     if (gmu_va) {
-        uint32_t fw_ver = rd32(gmu_va, 0x2bf8u * 4u);
+        uint32_t fw_ver  = rd32(gmu_va, 0x2bf8u * 4u);
         uint32_t cm3_rst = rd32(gmu_va, 0x5000u * 4u);
-        uint32_t hfi_st = rd32(gmu_va, 0x5180u * 4u);
-        printf("GkX5xGpu: [M3] GMU fw_ver=0x%x cm3_rst=0x%x hfi_st=0x%x\n", fw_ver, cm3_rst, hfi_st);
+        uint32_t hfi_st  = rd32(gmu_va, 0x5180u * 4u);
+        uint32_t rsc_st  = rd32(gmu_va + 0x23000ul, 0x004u * 4u);
+        printf("GkX5xGpu: [M3] GMU @ 0x%lx fw_ver=0x%x cm3_rst=0x%x hfi_st=0x%x rscc_st0=0x%x\n",
+               static_cast<unsigned long>(kPhysGmu), fw_ver, cm3_rst, hfi_st, rsc_st);
     }
     uint32_t gx_gdscr = rd32(gpucc_va, kGpuccGxGdscr);
-    if (gx_gdscr & (1u << 31)) {
-        uintptr_t gpu_va = ml_io_map(kPhysGpu, kSizeGpu);
-        if (gpu_va) {
-            uint32_t rbbm_st = rd32(gpu_va, 0x0210u * 4u);
-            printf("GkX5xGpu: [M3] GPU GX ON: RBBM_STATUS=0x%x\n", rbbm_st);
-        }
-    } else {
-        printf("GkX5xGpu: [M3] GPU GX GDSC off (0x%x); requires GMU CM3 boot (Stage 4)\n", gx_gdscr);
-    }
+    printf("GkX5xGpu: [M3] gx_gdscr=0x%x (Stage 3 COMPLETE — ready for Stage 4 a640_gmu.bin CM3 boot!)\n", gx_gdscr);
 }
 
 } // namespace gkx5x_gpu
