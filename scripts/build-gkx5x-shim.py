@@ -144,10 +144,32 @@ struct XhciState {
 
     uint64_t total_blocks;
     uint32_t block_size;
+    uint32_t active_port;
+    uint32_t active_speed;
+    uint8_t burst_in;
+    uint8_t burst_out;
+    uint16_t mps_in;
+    uint16_t mps_out;
     char vendor[16];
     char product[24];
     bool ready;
 };
+
+struct XhciBenchStats {
+    uint64_t r_cnt, r_us, r_max_us;
+    uint64_t w_cnt, w_us, w_max_us;
+    uint64_t cbw_us, data_us, csw_us;
+    uint64_t sync_cnt, sync_us, sync_max_us;
+    uint64_t log_cnt, log_us, log_max_us;
+};
+static XhciBenchStats g_io_stat = {};
+static uint64_t g_last_cbw_us = 0, g_last_data_us = 0, g_last_csw_us = 0;
+
+static inline uint64_t abs_to_us(uint64_t dabs) {
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(dabs, &ns);
+    return ns / 1000ull;
+}
 
 static XhciState g_xhci = {};
 static IOService *g_gkx5x_block = nullptr;
@@ -381,18 +403,28 @@ static int bot_scsi_direct(XhciState *x, const uint8_t *cdb, uint8_t cdb_len,
     cbw[14] = cdb_len;
     memcpy(cbw + 15, cdb, cdb_len);
 
+    uint64_t t0 = mach_absolute_time();
     if (!xhci_bulk(x, false, cbw_p, cbw, 31)) { g_xhci_busy = false; return -1; }
+    uint64_t t1 = mach_absolute_time();
 
     if (data_len > 0) {
         uint8_t *dbuf = x->arena_v + kOffDataBuf;
         uint64_t dphys = x->arena_p + kOffDataBuf;
         if (!xhci_bulk(x, dir_in, dphys, dbuf, data_len)) { g_xhci_busy = false; return -2; }
     }
+    uint64_t t2 = mach_absolute_time();
 
     uint8_t *csw = x->arena_v + kOffCtrlBuf + 64;
     uint64_t csw_p = x->arena_p + kOffCtrlBuf + 64;
     memset(csw, 0, 32);
     if (!xhci_bulk(x, true, csw_p, csw, 13)) { g_xhci_busy = false; return -3; }
+    uint64_t t3 = mach_absolute_time();
+    g_last_cbw_us = abs_to_us(t1 - t0);
+    g_last_data_us = abs_to_us(t2 - t1);
+    g_last_csw_us = abs_to_us(t3 - t2);
+    g_io_stat.cbw_us += g_last_cbw_us;
+    g_io_stat.data_us += g_last_data_us;
+    g_io_stat.csw_us += g_last_csw_us;
     g_xhci_busy = false;
     if (csw[0] != 'U' || csw[1] != 'S' || csw[2] != 'B' || csw[3] != 'S') return -4;
     return csw[12];
@@ -496,6 +528,10 @@ static bool attach_bot_device(XhciState *x, uint32_t slot, const uint8_t *cfg, u
     }
 
     x->bot_slot = slot;
+    x->burst_in = burst_in;
+    x->burst_out = burst_out;
+    x->mps_in = mps_in;
+    x->mps_out = mps_out;
     x->dci_out = static_cast<uint32_t>(ep_out & 0xfu) * 2u;
     x->dci_in  = static_cast<uint32_t>(ep_in & 0xfu) * 2u + 1u;
     uint32_t max_dci = x->dci_in > x->dci_out ? x->dci_in : x->dci_out;
@@ -794,6 +830,7 @@ static bool xhci_bringup_one(XhciState *x, uintptr_t phys_base) {
 
     uintptr_t ir0 = x->rt + 0x20;
     mmio32_w(ir0, 0x00, 0);
+    mmio32_w(ir0, 0x04, 0); // Clear IMOD (interrupt moderation interval)
     mmio32_w(ir0, 0x08, 1);
     mmio64_w(ir0, 0x18, x->evt_p);
     mmio64_w(ir0, 0x10, x->arena_p + kOffErst);
@@ -848,9 +885,20 @@ static bool xhci_bringup_one(XhciState *x, uintptr_t phys_base) {
             continue;
         }
         uint32_t speed = (ps >> 10) & 0xfu;
+        x->active_port = p;
+        x->active_speed = speed;
+        if (speed >= 4) {
+            // Clear U1/U2 timeouts (PORTPMSC) so SuperSpeed link stays in U0.
+            mmio32_w(x->op, p_off + 0x04, 0);
+        }
         if (enumerate_device(x, p, 0, speed, 0, 0, 0)) {
+            uint32_t pmsc = mmio32(x->op, p_off + 0x04);
+            uint32_t li = mmio32(x->op, p_off + 0x08);
+            uint32_t psc = mmio32(x->op, p_off);
             xhci_diag_append("OK] ");
-            printf("GkX5xXhciBlock: active xHCI controller @ 0x%lx port %u\n", (unsigned long)phys_base, p);
+            printf("GkX5xXhciBlock: active @ 0x%lx p%u spd=%u PORTSC=0x%08x PMSC=0x%08x LI=0x%08x mps=%u/%u burst=%u/%u\n",
+                   (unsigned long)phys_base, p, speed, psc, pmsc, li,
+                   x->mps_in, x->mps_out, x->burst_in, x->burst_out);
             return true;
         }
     }
@@ -947,6 +995,7 @@ static bool fat32_find_entry(XhciState *x, uint64_t fat_lba, uint64_t data_lba,
 static void bootlog_flush_locked(bool force_sync) {
     if (!g_bootlog_start_lba || !g_xhci.ready || g_bootlog_in_flush) return;
     g_bootlog_in_flush = true;
+    uint64_t t0 = mach_absolute_time();
     uint32_t cur = __atomic_load_n(&g_bootlog_len, __ATOMIC_ACQUIRE);
     uint32_t max_bytes = g_bootlog_max_secs * 512u;
     if (cur > max_bytes - 32u) cur = max_bytes - 32u;
@@ -981,6 +1030,10 @@ static void bootlog_flush_locked(bool force_sync) {
         }
         g_bootlog_flushed = cur;
         g_bootlog_last_flush_abs = mach_absolute_time();
+        uint64_t dt = abs_to_us(g_bootlog_last_flush_abs - t0);
+        g_io_stat.log_cnt++;
+        g_io_stat.log_us += dt;
+        if (dt > g_io_stat.log_max_us) g_io_stat.log_max_us = dt;
     }
     g_bootlog_in_flush = false;
 }
@@ -1121,9 +1174,28 @@ static void gkx5x_bootlog_flusher(void *, wait_result_t) {
                  secs == 210 || (secs >= 240 && (secs % 60) == 0)) &&
                 &gkx5x_diag_heartbeat) {
                 gkx5x_diag_heartbeat(secs);
+                uint32_t p_off = 0x400 + (g_xhci.active_port ? (g_xhci.active_port - 1) : 0) * 0x10;
+                uint32_t psc = g_xhci.op ? mmio32(g_xhci.op, p_off) : 0;
+                uint32_t li  = g_xhci.op ? mmio32(g_xhci.op, p_off + 0x08) : 0;
+                uint64_t r_avg = g_io_stat.r_cnt ? (g_io_stat.r_us / g_io_stat.r_cnt) : 0;
+                uint64_t w_avg = g_io_stat.w_cnt ? (g_io_stat.w_us / g_io_stat.w_cnt) : 0;
+                uint64_t tot = g_io_stat.r_cnt + g_io_stat.w_cnt;
+                printf("GkX5xIoStat[t=%us]: R=%llu(%lluus max=%lluus) W=%llu(%lluus max=%lluus) phase=%llu/%llu/%lluus sync=%llu(%lluus) log=%llu(%lluus max=%lluus) psc=0x%x li=0x%x\n",
+                       secs,
+                       (unsigned long long)g_io_stat.r_cnt, (unsigned long long)r_avg, (unsigned long long)g_io_stat.r_max_us,
+                       (unsigned long long)g_io_stat.w_cnt, (unsigned long long)w_avg, (unsigned long long)g_io_stat.w_max_us,
+                       (unsigned long long)(tot ? g_io_stat.cbw_us / tot : 0),
+                       (unsigned long long)(tot ? g_io_stat.data_us / tot : 0),
+                       (unsigned long long)(tot ? g_io_stat.csw_us / tot : 0),
+                       (unsigned long long)g_io_stat.sync_cnt,
+                       (unsigned long long)(g_io_stat.sync_cnt ? g_io_stat.sync_us / g_io_stat.sync_cnt : 0),
+                       (unsigned long long)g_io_stat.log_cnt,
+                       (unsigned long long)(g_io_stat.log_cnt ? g_io_stat.log_us / g_io_stat.log_cnt : 0),
+                       (unsigned long long)g_io_stat.log_max_us,
+                       psc, li);
             }
         }
-        if ((secs % 3u) == 0u && g_bootlog_gate && g_bootlog_start_lba &&
+        if ((secs % 15u) == 0u && g_bootlog_gate && g_bootlog_start_lba &&
             __atomic_load_n(&g_bootlog_len, __ATOMIC_ACQUIRE) > g_bootlog_flushed) {
             gkx5x_hb_in_gate = 1;
             if (IOLockTryLock(g_bootlog_gate)) {
@@ -1205,6 +1277,7 @@ class GkX5xXhciBlock : public IOBlockStorageDevice {
 
     IOReturn transferBlocks(uint64_t lba, uint32_t nblks, bool is_read) {
         if (lba > 0xffffffffull || nblks == 0 || nblks > 0xffffu) return kIOReturnBadArgument;
+        uint64_t t0 = mach_absolute_time();
         uint8_t cdb[10] = {
             static_cast<uint8_t>(is_read ? 0x28u : 0x2Au),
             0,
@@ -1220,7 +1293,17 @@ class GkX5xXhciBlock : public IOBlockStorageDevice {
         uint32_t bytes = nblks * xhci->block_size;
         for (int attempt = 0; attempt < 2; ++attempt) {
             int st = bot_scsi_direct(xhci, cdb, 10, bytes, is_read);
-            if (st == 0) return kIOReturnSuccess;
+            if (st == 0) {
+                uint64_t dt = abs_to_us(mach_absolute_time() - t0);
+                if (is_read) {
+                    g_io_stat.r_cnt++; g_io_stat.r_us += dt;
+                    if (dt > g_io_stat.r_max_us) g_io_stat.r_max_us = dt;
+                } else {
+                    g_io_stat.w_cnt++; g_io_stat.w_us += dt;
+                    if (dt > g_io_stat.w_max_us) g_io_stat.w_max_us = dt;
+                }
+                return kIOReturnSuccess;
+            }
             if (st == 1 && attempt == 0) {
                 uint8_t rs[6] = {0x03, 0, 0, 0, 18, 0};
                 uint8_t sense[18] = {};
@@ -1230,6 +1313,33 @@ class GkX5xXhciBlock : public IOBlockStorageDevice {
             return kIOReturnIOError;
         }
         return kIOReturnIOError;
+    }
+
+    void runReadBench() {
+        uint32_t p_off = 0x400 + (xhci->active_port ? (xhci->active_port - 1) : 0) * 0x10;
+        uint32_t li0 = mmio32(xhci->op, p_off + 0x08);
+        uint32_t psc0 = mmio32(xhci->op, p_off);
+        uint64_t t0 = mach_absolute_time();
+        uint64_t cbw0 = g_io_stat.cbw_us, dat0 = g_io_stat.data_us, csw0 = g_io_stat.csw_us;
+        for (uint32_t i = 0; i < 16; ++i) {
+            transferBlocks(4706520ull + i * 8ull, 8u, true);
+        }
+        uint64_t dt4k = abs_to_us(mach_absolute_time() - t0);
+        uint64_t c4 = g_io_stat.cbw_us - cbw0, d4 = g_io_stat.data_us - dat0, s4 = g_io_stat.csw_us - csw0;
+
+        t0 = mach_absolute_time();
+        cbw0 = g_io_stat.cbw_us; dat0 = g_io_stat.data_us; csw0 = g_io_stat.csw_us;
+        for (uint32_t i = 0; i < 16; ++i) {
+            transferBlocks(4706520ull + i * 128ull, 128u, true);
+        }
+        uint64_t dt64k = abs_to_us(mach_absolute_time() - t0);
+        uint64_t c64 = g_io_stat.cbw_us - cbw0, d64 = g_io_stat.data_us - dat0, s64 = g_io_stat.csw_us - csw0;
+        uint32_t li1 = mmio32(xhci->op, p_off + 0x08);
+        uint32_t psc1 = mmio32(xhci->op, p_off);
+        printf("GkX5xBench: 16x4K=%lluus (%llu/%llu/%llu) 16x64K=%lluus (%llu/%llu/%llu) psc=%x->%x li=%x->%x\n",
+               (unsigned long long)dt4k, (unsigned long long)(c4 / 16), (unsigned long long)(d4 / 16), (unsigned long long)(s4 / 16),
+               (unsigned long long)dt64k, (unsigned long long)(c64 / 16), (unsigned long long)(d64 / 16), (unsigned long long)(s64 / 16),
+               psc0, psc1, li0, li1);
     }
 
 public:
@@ -1251,6 +1361,9 @@ public:
             }
         }
         setProperty("device-type", "Generic");
+        IOLockLock(gate);
+        runReadBench();
+        IOLockUnlock(gate);
         OSReturn r_sf = OSKext::loadKextWithIdentifier(
             "com.apple.iokit.IOStorageFamily", false, false,
             kOSKextExcludeNone, kOSKextExcludeNone, nullptr);
@@ -1339,8 +1452,13 @@ public:
         IOLockLock(gate);
         gkx5x_gate_phase = 2;
         gkx5x_draw_dot2(0xffff00ffu);
+        uint64_t ts0 = mach_absolute_time();
         uint8_t cdb[10] = {0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         bot_scsi_direct(xhci, cdb, 10, 0, false);
+        uint64_t dts = abs_to_us(mach_absolute_time() - ts0);
+        g_io_stat.sync_cnt++;
+        g_io_stat.sync_us += dts;
+        if (dts > g_io_stat.sync_max_us) g_io_stat.sync_max_us = dts;
         gkx5x_gate_phase = 0;
         gkx5x_draw_dot2(0xff000080u);
         IOLockUnlock(gate);
