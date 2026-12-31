@@ -1118,8 +1118,8 @@ static void gkx5x_proc_dump_worker(void *, wait_result_t) {
 
 static void gkx5x_bootlog_flusher(void *, wait_result_t) {
     uint32_t secs = 0;
-    clock_interval_to_absolutetime_interval(15, kSecondScale, &g_stuck_warn_abs);
-    clock_interval_to_absolutetime_interval(22, kSecondScale, &g_stuck_panic_abs);
+    clock_interval_to_absolutetime_interval(60, kSecondScale, &g_stuck_warn_abs);
+    clock_interval_to_absolutetime_interval(120, kSecondScale, &g_stuck_panic_abs);
     gkx5x_hb_last_abs = mach_absolute_time();
     for (;;) {
         IOSleep(1000);
@@ -1138,6 +1138,7 @@ static void gkx5x_bootlog_flusher(void *, wait_result_t) {
                 if (!t) continue;
                 uint64_t ent = g_active_io[si].enter_abs;
                 if (now > ent && (now - ent) >= g_stuck_warn_abs) {
+                    if (g_active_io[si].stage != 4) continue;
                     uint64_t ns = 0;
                     absolutetime_to_nanoseconds(now - ent, &ns);
                     uint32_t age_s = static_cast<uint32_t>(ns / 1000000000ull);
@@ -1538,6 +1539,7 @@ public:
                 gkx5x_xhci_io_stage = 3;
                 if (aslot) aslot->stage = 3;
                 IOLockLock(gate);
+                if (aslot) aslot->enter_abs = mach_absolute_time();
                 gkx5x_gate_phase = 1;
                 gkx5x_xhci_io_stage = 4;
                 if (aslot) aslot->stage = 4;
@@ -1561,6 +1563,7 @@ public:
                 gkx5x_xhci_io_stage = 3;
                 if (aslot) aslot->stage = 3;
                 IOLockLock(gate);
+                if (aslot) aslot->enter_abs = mach_absolute_time();
                 gkx5x_gate_phase = 1;
                 gkx5x_xhci_io_stage = 4;
                 if (aslot) aslot->stage = 4;
