@@ -207,22 +207,15 @@ static void run_probe(uint32_t mode) {
     uintptr_t gcc_va   = ml_io_map(kPhysGcc,   kSizeGcc);
     uintptr_t gpucc_va = ml_io_map(kPhysGpucc, kSizeGpucc);
     uintptr_t db_va    = ml_io_map(kPhysCmdDb, kSizeCmdDb);
-    uintptr_t pdc_va   = ml_io_map(kPhysPdc,   kSizePdc);
     if (!gcc_va || !gpucc_va || !db_va) {
         printf("GkX5xGpu: map GCC/GPUCC/cmd-db failed (%lx/%lx/%lx)\n",
                (unsigned long)gcc_va, (unsigned long)gpucc_va, (unsigned long)db_va);
         return;
     }
 
-    // ---- Stage 1: 100% Read-Only Survey ----
-    uint32_t cfg_ahb  = rd32(gcc_va, kGccGpuCfgAhb);
-    uint32_t memnoc   = rd32(gcc_va, kGccGpuMemnocGfx);
-    uint32_t snoc_dvm = rd32(gcc_va, kGccGpuSnocDvmGfx);
-    uint32_t ddrss    = rd32(gcc_va, kGccDdrssGpuAxi);
-    uint32_t gpll0v   = rd32(gcc_va, kGccGpll0Vote);
-    uint32_t pdc_en   = pdc_va ? rd32(pdc_va, kPdcGpuEnablePdc * 4u) : 0xffffffffu;
-    printf("GkX5xGpu: [M1] GCC cfg_ahb=0x%x memnoc=0x%x snoc_dvm=0x%x ddrss=0x%x gpll0v=0x%x PDC_EN=0x%x\n",
-           cfg_ahb, memnoc, snoc_dvm, ddrss, gpll0v, pdc_en);
+    // ---- Stage 1: 100% Read-Only Survey (strictly safe registers only: no PDC/unclocked blocks) ----
+    uint32_t cfg_ahb = rd32(gcc_va, kGccGpuCfgAhb);
+    printf("GkX5xGpu: [M1] GCC cfg_ahb(0x71004)=0x%x\n", cfg_ahb);
 
     CmdDbInfo db = parse_cmd_db(db_va);
     printf("GkX5xGpu: [M1] cmd-db valid=%u\n", db.valid ? 1u : 0u);
