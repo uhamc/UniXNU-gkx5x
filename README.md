@@ -11,8 +11,8 @@ HUAWEI MateBook E Go (`gkx5x` / `GK-X5X`, Qualcomm Snapdragon 8cx Gen 2 / `SC818
 | :--- | :--- | :--- | :--- |
 | **Phase 1** | UEFI Memmap, Live MDP `VIG0` GOP (`0x80600000`), 8-Core PSCI SMP, GICv3, Timer `INTID 19`, USB-C xHCI Block Driver | ✅ Verified on HW | `owned=0x17b000000`, `panic=0x27b760000`, 8/8 cores online, `0.83 ms`/4K USB read (`25.6 MB/s`) |
 | **Phase 2** | Full iPadOS 17.7.11 (`21H461`) `OS` + `SystemOS` + `Data` APFS Mount, `NativeLegacyDisplay`, `SpringBoard` Live Desktop | ✅ Verified on HW | Booted directly to iPadOS Home Screen from external USB-C drive (internal Windows NVMe untouched) |
-| **Phase 2.5** | Landscape Rotation (`fb-rotate=1`, `2560×1600`) & Real USB HID Keyboard / Mouse / HUAWEI `12D1:10B8` Touchpad | 🚧 Testing on HW | 32×32 tiled rotation + `GkX5xUsbHid` (`IOHIDDevice`) + multi-controller xHCI HID poller |
-| **Phase 3** | Qualcomm Adreno 685 (`0x02c00000`) GPU + GMU + SMMU + Metal / Turnip Hardware Acceleration | 🚧 Stage 1–3 Probe | `GkX5xGpuProbe` (`gkx5x-gpu=1..3`) reading SC8180XP `GCC` / `GPUCC` / `cmd-db` (`0x85f20000`) / `SMMU` (`0x02ca0000`) |
+| **Phase 2.5** | Landscape Rotation (`fb-rotate=1`, `2560×1600`) & Real USB HID Keyboard / Mouse / HUAWEI `12D1:10B8` Touchpad | ✅ Verified on HW | 64-bit tiled rotation + `GkX5xUsbHid` (`IOHIDDevice`, `IOMatchDefer` bypass) + `12D1:10B8` keyboard & touchpad pointer working |
+| **Phase 3** | Qualcomm Adreno 685 (`0x02c00000`) GPU + GMU + SMMU + Metal / Turnip Hardware Acceleration | 🚧 Stage 4–12 | Stage 1–3 verified on HW (`cmd-db @ 0x85f20000`, `GPUCC @ 0x02c90000`, `CX_GDSC`, `SMMU @ 0x02ca0000` `cb=5 smr=4`, `GMU @ 0x02c6a000` 200 MHz) |
 | **Phase 4** | Internal PCIe NVMe SSD (SM2262), Wi-Fi (`QCA639x`), Audio, Battery/EC & Himax SPI Touch | 📋 Planned | Keep USB-C boot until PCIe/NVMe & dual-boot are fully validated |
 
 ## Hardware Summary (Measured on Device)
