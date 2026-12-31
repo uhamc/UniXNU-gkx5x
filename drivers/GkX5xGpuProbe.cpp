@@ -318,8 +318,9 @@ static void dump_smmu_ro(uintptr_t smmu_va) {
 }
 
 static void map_smmu_4k_range(uint64_t *l3, uint32_t iova_base, const void *kva_base, uint32_t pages) {
+    // AP[2:1]=00 (EL1 R/W/X! AP=01 makes pages EL0-writable which forces PXN=1 and faults GMU icache fetch!)
     static constexpr uint64_t kLeafFlags =
-        (1ull << 10) | (2ull << 8) | (1ull << 6) | (0ull << 2) | 0x3ull;
+        (1ull << 10) | (2ull << 8) | (0ull << 6) | (0ull << 2) | 0x3ull;
     for (uint32_t p = 0; p < pages; ++p) {
         uint32_t va = iova_base + p * 4096u;
         uint32_t l3_idx = (va >> 12) & 0x1ffu;
