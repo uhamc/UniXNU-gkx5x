@@ -405,19 +405,25 @@ static bool setup_gmu_smmu(uintptr_t smmu_va, uint32_t *out_cb_off) {
     wr32(smmu_va, cb_off + 0x38, 0xff44u); // MAIR0: attr0=nGnRnE / NC
     wr32(smmu_va, cb_off + 0x3c, 0u);
     wr32(smmu_va, cb_off + 0x58, ~0u);
+    // ARM MMU-500 errata 841119/826419: clear ACTLR.CPRE (bit 1) before enabling CB4
+    wr32(smmu_va, cb_off + 0x04, rd32(smmu_va, cb_off + 0x04) & ~2u);
     wr32(smmu_va, cb_off + 0x618, 0u);
     wr32(smmu_va, cb_off + 0x7f0, ~0u);
     for (int i = 0; i < 1000 && (rd32(smmu_va, cb_off + 0x7f4) & 1u); ++i) delay(1);
-    wr32(smmu_va, cb_off + 0x00, 0x1067u); // SCTLR: M | CFCFG | CFIE | HUPCF | S1_ASIDPNE
+    wr32(smmu_va, cb_off + 0x00, 0x1027u); // SCTLR: M | CFCFG | CFRE | HUPCF | S1_ASIDPNE (CFIE=0 so faults log FSR instead of EL2 reset)
 
-    uint32_t smr_val  = (exids ? 0u : (1u << 31)) | kGmuSid;
+    // SC8180X DTSI: gmu iommus = <&adreno_smmu 5 0xc00> (MASK=0x0c00 matches SIDs 0x005/0x405/0x805/0xc05!)
+    static constexpr uint32_t kGmuSidMask = 0x0c00u;
+    uint32_t smr_val  = (exids ? 0u : (1u << 31)) | (kGmuSidMask << 16) | kGmuSid;
     uint32_t s2cr_val = (exids ? (1u << 10) : 0u) | chosen_cb;
     wr32(smmu_va, 0x800 + chosen_smr * 4u, smr_val);
     wr32(smmu_va, 0xc00 + chosen_smr * 4u, s2cr_val);
 
     uint32_t sctlr_rb = rd32(smmu_va, cb_off + 0x00);
-    printf("GkX5xGpu: [M4] GMU SMMU SID=%u -> CB%u SMR[%u]=0x%x S2CR=0x%x sctlr=0x%x\n",
-           kGmuSid, chosen_cb, chosen_smr, smr_val, s2cr_val, sctlr_rb);
+    uint32_t smr_rb   = rd32(smmu_va, 0x800 + chosen_smr * 4u);
+    uint32_t s2cr_rb  = rd32(smmu_va, 0xc00 + chosen_smr * 4u);
+    printf("GkX5xGpu: [M4] GMU SMMU SID=%u/0x%x -> CB%u SMR[%u]=0x%x(rb=0x%x) S2CR=0x%x(rb=0x%x) sctlr=0x%x\n",
+           kGmuSid, kGmuSidMask, chosen_cb, chosen_smr, smr_val, smr_rb, s2cr_val, s2cr_rb, sctlr_rb);
     if (out_cb_off) *out_cb_off = cb_off;
     return (sctlr_rb & 1u) != 0;
 }
@@ -799,8 +805,13 @@ static void run_probe(uint32_t mode) {
     }
     uint32_t init_res = rd32(gmu_va, kGmuCm3FwInitResult * 4u);
     uint32_t cb4_fsr  = rd32(smmu_va, gmu_cb_off + 0x58);
-    printf("GkX5xGpu: [M4] CM3 boot ok=%u blks=%u/%u fw_ver=0x%x init_res=0x%x cb4_fsr=0x%x\n",
-           cm3_ok ? 1u : 0u, blks_loaded, blks_unmapped, fw_ver, init_res, cb4_fsr);
+    uint64_t cb4_far  = static_cast<uint64_t>(rd32(smmu_va, gmu_cb_off + 0x60))
+                      | (static_cast<uint64_t>(rd32(smmu_va, gmu_cb_off + 0x64)) << 32);
+    uint32_t gfsr     = rd32(smmu_va, 0x048);
+    uint32_t gfsynr1  = rd32(smmu_va, 0x054);
+    printf("GkX5xGpu: [M4] CM3 boot ok=%u blks=%u/%u fw_ver=0x%x init_res=0x%x cb4_fsr=0x%x far=0x%llx gfsr=0x%x syn1=0x%x\n",
+           cm3_ok ? 1u : 0u, blks_loaded, blks_unmapped, fw_ver, init_res, cb4_fsr,
+           static_cast<unsigned long long>(cb4_far), gfsr, gfsynr1);
     flush_log();
     if (!cm3_ok) { wr32(gmu_va, kGmuCm3Sysreset * 4u, 1u); return; }
     if (mode < 5) return;
