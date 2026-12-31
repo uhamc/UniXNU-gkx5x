@@ -21,6 +21,11 @@ uintptr_t ml_io_map(uintptr_t phys_addr, size_t size);
 uint64_t kvtophys(uintptr_t addr);
 int printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void delay(int usec);
+void gkx5x_bootlog_flush_sync(void) __attribute__((weak_import));
+}
+
+static inline void flush_log() {
+    if (&gkx5x_bootlog_flush_sync) gkx5x_bootlog_flush_sync();
 }
 
 namespace gkx5x_gpu {
@@ -612,26 +617,30 @@ static void run_probe(uint32_t mode) {
     printf("GkX5xGpu: [M4] SKIP a640_gmu.bin not embedded\n");
     return;
 #else
-    // Ensure GCC GPU bus clocks are enabled (memnoc + snoc_dvm)
-    uint32_t memnoc = rd32(gcc_va, kGccGpuMemnocGfx);
-    uint32_t snoc   = rd32(gcc_va, kGccGpuSnocDvmGfx);
-    if (!(memnoc & 1u)) wr32(gcc_va, kGccGpuMemnocGfx, memnoc | 1u);
-    if (!(snoc & 1u))   wr32(gcc_va, kGccGpuSnocDvmGfx, snoc | 1u);
-    delay(10);
-    printf("GkX5xGpu: [M4] GCC memnoc=0x%x->0x%x snoc_dvm=0x%x->0x%x\n",
-           memnoc, rd32(gcc_va, kGccGpuMemnocGfx), snoc, rd32(gcc_va, kGccGpuSnocDvmGfx));
+    // Read-only inspect GCC GPU clock block 0x71000..0x71018 (do NOT blindly write unverified offsets!)
+    printf("GkX5xGpu: [M4.1] GCC 0x71000=%x 0x71004=%x 0x71008=%x 0x7100c=%x 0x71018=%x\n",
+           rd32(gcc_va, 0x71000), rd32(gcc_va, 0x71004), rd32(gcc_va, 0x71008),
+           rd32(gcc_va, 0x7100c), rd32(gcc_va, 0x71018));
+    flush_log();
 
+    printf("GkX5xGpu: [M4.2] configuring GMU SMMU (SID 5 -> CB4/SMR[3])...\n");
+    flush_log();
     uint32_t gmu_cb_off = 0;
     if (!setup_gmu_smmu(smmu_va, &gmu_cb_off)) {
-        printf("GkX5xGpu: [M4] FAIL GMU SMMU\n");
+        printf("GkX5xGpu: [M4.2] FAIL GMU SMMU\n");
+        flush_log();
         return;
     }
     hfi_init_modern();
+    printf("GkX5xGpu: [M4.3] GMU SMMU + HFI rings ready; mapping PDC 0x%lx / 0x%lx...\n",
+           static_cast<unsigned long>(kPhysPdc), static_cast<unsigned long>(kPhysPdcSeq));
+    flush_log();
 
     uintptr_t pdc_va    = ml_io_map(kPhysPdc,    kSizePdc);
     uintptr_t pdcseq_va = ml_io_map(kPhysPdcSeq, kSizePdcSeq);
     if (!pdc_va || !pdcseq_va) {
-        printf("GkX5xGpu: [M4] FAIL map PDC\n");
+        printf("GkX5xGpu: [M4.3] FAIL map PDC\n");
+        flush_log();
         return;
     }
 
@@ -639,6 +648,8 @@ static void run_probe(uint32_t mode) {
     wr32(gmu_va, kGmuAoHostIntrMask * 4u, ~0x29u);
     wr32(gmu_va, kGmuGmu2HostIntrClr * 4u, ~0u);
 
+    printf("GkX5xGpu: [M4.4] programming RSCC...\n");
+    flush_log();
     // RSCC init (exact Linux a6xx_gmu_rpmh_init for A640/A680)
     wr32(rscc_va, kRsccRscStatus0Drv0 * 4u, 1u << 24);
     wr32(rscc_va, kRsccPdcSlaveIdDrv0 * 4u, 1u);
@@ -656,9 +667,16 @@ static void run_probe(uint32_t mode) {
     static const uint32_t kA6xxRsccSeq[5] = { 0xa7a506a0u, 0xa1e6a6e7u, 0xa2e081e1u, 0xe9a982e2u, 0x0020e8a8u };
     for (uint32_t i = 0; i < 5; ++i) wr32(rscc_va, (kRsccSeqMem0Drv0 + i) * 4u, kA6xxRsccSeq[i]);
 
+    printf("GkX5xGpu: [M4.5a] programming PDC_SEQ (0x%lx)...\n",
+           static_cast<unsigned long>(kPhysPdcSeq));
+    flush_log();
     // PDC sequencer uCode + TCS1/TCS3 (pdc_address_offset = 0x30090 for A640/A680 family!)
     static const uint32_t kA6xxPdcSeq[5] = { 0xfebea1e1u, 0xa5a4a3a2u, 0x8382a6e0u, 0xbce3e284u, 0x002081fcu };
     for (uint32_t i = 0; i < 5; ++i) wr32(pdcseq_va, i * 4u, kA6xxPdcSeq[i]);
+
+    printf("GkX5xGpu: [M4.5b] programming PDC (0x%lx)...\n",
+           static_cast<unsigned long>(kPhysPdc));
+    flush_log();
 
     static constexpr uint32_t kPdcAddrOff = 0x30090u;
     wr32(pdc_va, kPdcGpuTcs1CmdEnable * 4u, 7u);
@@ -689,6 +707,9 @@ static void run_probe(uint32_t mode) {
     wr32(pdc_va, kPdcGpuSeqStartAddr * 4u, 0u);
     wr32(pdc_va, kPdcGpuEnablePdc * 4u, 0x80000001u);
 
+    printf("GkX5xGpu: [M4.6] PDC programmed, waking RSCC...\n");
+    flush_log();
+
     // RSCC handshake + wakeup
     wr32(gmu_va, kGmuRsccControlReq * 4u, 1u);
     for (int i = 0; i < 100 && !(rd32(rscc_va, kRsccRscStatus0Drv0 * 4u) & (1u << 16)); ++i) delay(100);
@@ -704,10 +725,13 @@ static void run_probe(uint32_t mode) {
     for (int i = 0; i < 100 && rsc_ok && rd32(rscc_va, kRsccSeqBusyDrv0 * 4u) != 0; ++i) delay(100);
     wr32(gmu_va, kGmuRsccControlReq * 4u, 0u);
     if (!rsc_ok) {
-        printf("GkX5xGpu: [M4] FAIL RSCC wakeup (ack=0x%x st0=0x%x)\n",
+        printf("GkX5xGpu: [M4.6] FAIL RSCC wakeup (ack=0x%x st0=0x%x)\n",
                rd32(gmu_va, kGmuRsccControlAck * 4u), rd32(rscc_va, kRsccRscStatus0Drv0 * 4u));
+        flush_log();
         return;
     }
+    printf("GkX5xGpu: [M4.7] RSCC awake, loading a640_gmu.bin...\n");
+    flush_log();
 
     // Load a640_gmu.bin block_header format into ITCM, DTCM, icache, dcache
     uint32_t blks_loaded = 0, blks_unmapped = 0;
@@ -761,6 +785,9 @@ static void run_probe(uint32_t mode) {
     uint32_t fw_ver = rd32(gmu_va, kGmuCoreFwVersion * 4u);
     uint32_t ready_mask = (fw_ver <= 0x20010004u) ? 0xffffffffu : 0x1ffu;
     uint32_t ready_val  = (fw_ver <= 0x20010004u) ? 0xbabefaceu : 0x100u;
+    printf("GkX5xGpu: [M4.8] a640_gmu loaded (blks=%u/%u fw_ver=0x%x), releasing CM3...\n",
+           blks_loaded, blks_unmapped, fw_ver);
+    flush_log();
     wr32(gmu_va, kGmuCm3Sysreset * 4u, 1u);
     wr32(gmu_va, kGmuPwrColCpResp * 4u, 0u);
     wr32(gmu_va, kGmuCm3Sysreset * 4u, 0u);
@@ -774,6 +801,7 @@ static void run_probe(uint32_t mode) {
     uint32_t cb4_fsr  = rd32(smmu_va, gmu_cb_off + 0x58);
     printf("GkX5xGpu: [M4] CM3 boot ok=%u blks=%u/%u fw_ver=0x%x init_res=0x%x cb4_fsr=0x%x\n",
            cm3_ok ? 1u : 0u, blks_loaded, blks_unmapped, fw_ver, init_res, cb4_fsr);
+    flush_log();
     if (!cm3_ok) { wr32(gmu_va, kGmuCm3Sysreset * 4u, 1u); return; }
     if (mode < 5) return;
 
@@ -830,6 +858,7 @@ static void run_probe(uint32_t mode) {
     bool ok_s = ok_c && hfi_send_modern(gmu_va, 10u, nullptr,     0u, &err);
     printf("GkX5xGpu: [M5] Modern HFI perf=%u bw=%u core=%u start=%u err=0x%x\n",
            ok_p ? 1u : 0u, ok_b ? 1u : 0u, ok_c ? 1u : 0u, ok_s ? 1u : 0u, err);
+    flush_log();
     if (!ok_s) return;
     if (mode < 6) return;
 
@@ -855,6 +884,7 @@ static void run_probe(uint32_t mode) {
     }
     printf("GkX5xGpu: [M6] GX vote=%u(err=0x%x) oob=%u gx_gdscr=0x%x pll0_l=%u(~%uMHz) RBBM_STATUS=0x%x!\n",
            ok_v ? 1u : 0u, err, oob_ok ? 1u : 0u, gx_gdscr, pll0_l, (pll0_l * 192u) / 10u, rbbm_st);
+    flush_log();
 #endif
 }
 

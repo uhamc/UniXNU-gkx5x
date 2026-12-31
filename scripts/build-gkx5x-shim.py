@@ -2166,6 +2166,17 @@ extern "C" void gkx5x_draw_dot_at(uint32_t x0, uint32_t argb) {
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
+extern "C" void gkx5x_bootlog_flush_sync(void) {
+    if (!g_bootlog_start_lba || !g_xhci.ready) return;
+    if (g_bootlog_gate) {
+        IOLockLock(g_bootlog_gate);
+        bootlog_flush_locked(true);
+        IOLockUnlock(g_bootlog_gate);
+    } else if (!g_xhci_busy) {
+        bootlog_flush_locked(true);
+    }
+}
+
 extern "C" void gkx5x_bootlog_putc(char c, int in_debugger) {
     if (c == '\r' || c == '\0') return;
     if (__atomic_load_n(&g_bootlog_len, __ATOMIC_RELAXED) == 0) {
