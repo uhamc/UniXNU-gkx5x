@@ -1,0 +1,20 @@
+README.md
+  h_e156cffd000999 5,15
+configs/prime-list-ios.txt
+  h_e156cffd000999 1-168
+patches/mesa/turnip-a630-storage-8bit-16bit.patch
+  h_e156cffd000999 1-30
+scripts/trust-append-module.py
+  h_e156cffd000999 1-50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.16",
+  "base_commit_sha": "78e023d4df00948ecaa00588b7705b9d90aaed4e",
+  "prompts": {},
+  "humans": {
+    "h_e156cffd000999": {
+      "author": "uhamc <uhamc@foxmail.com>"
+    }
+  }
+}
