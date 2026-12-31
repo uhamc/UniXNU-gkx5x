@@ -157,10 +157,11 @@ static constexpr uint32_t kPdcGpuTcs3Cmd0Addr      = 0x15da;
 static constexpr uint32_t kPdcGpuTcs3Cmd0Data      = 0x15db;
 
 // GMU SMMU IOVA assignments (matching Linux a6xx_gmu.c adreno_is_a640_family)
-static constexpr uint32_t kIovaIcache = 0x00004000u; // 240 KiB (60 pages)
-static constexpr uint32_t kIovaDcache = 0x00044000u; // 240 KiB (60 pages)
-static constexpr uint32_t kIovaLog    = 0x60008000u; // 16 KiB (4 pages)
-static constexpr uint32_t kIovaHfi    = 0x6000c000u; // 16 KiB (4 pages)
+static constexpr uint32_t kIovaIcache = 0x00004000u; // 240 KiB (60 pages, PRIV AP=00)
+static constexpr uint32_t kIovaDcache = 0x00044000u; // 240 KiB (60 pages, PRIV AP=00)
+static constexpr uint32_t kIovaDummy  = 0x60000000u; //   4 KiB ( 1 page,  PRIV AP=00)
+static constexpr uint32_t kIovaLog    = 0x60008000u; //  16 KiB ( 4 pages, USER AP=01)
+static constexpr uint32_t kIovaHfi    = 0x6000c000u; //  16 KiB ( 4 pages, USER AP=01)
 static constexpr uint32_t kCacheBytes = 240u * 1024u;
 
 static uint64_t g_smmu_l1[512]     __attribute__((aligned(4096)));
@@ -170,6 +171,7 @@ static uint64_t g_smmu_l2_hi[512]  __attribute__((aligned(4096)));
 static uint64_t g_smmu_l3_hi[512]  __attribute__((aligned(4096)));
 static uint8_t  g_gmu_icache[kCacheBytes] __attribute__((aligned(4096)));
 static uint8_t  g_gmu_dcache[kCacheBytes] __attribute__((aligned(4096)));
+static uint8_t  g_gmu_dummy[4096]  __attribute__((aligned(4096)));
 static uint8_t  g_gmu_log[16384]   __attribute__((aligned(4096)));
 static uint8_t  g_gmu_hfi[16384]   __attribute__((aligned(4096)));
 static uintptr_t g_hfi_io_page[4] = {};
@@ -317,15 +319,17 @@ static void dump_smmu_ro(uintptr_t smmu_va) {
     printf("\n");
 }
 
-static void map_smmu_4k_range(uint64_t *l3, uint32_t iova_base, const void *kva_base, uint32_t pages) {
-    // AP[2:1]=00 (EL1 R/W/X! AP=01 makes pages EL0-writable which forces PXN=1 and faults GMU icache fetch!)
-    static constexpr uint64_t kLeafFlags =
-        (1ull << 10) | (2ull << 8) | (0ull << 6) | (0ull << 2) | 0x3ull;
+static void map_smmu_4k_range(uint64_t *l3, uint32_t iova_base, const void *kva_base, uint32_t pages, bool priv) {
+    // Matches Linux a6xx_gmu_memory_alloc():
+    //   priv=true  (icache/dcache/dummy): AP[2:1]=00 (EL1 R/W/X — required for CM3 instruction fetch!)
+    //   priv=false (log/hfi):             AP[2:1]=01 (EL0+EL1 R/W — required for unprivileged HFI/log!)
+    uint64_t leaf_flags =
+        (1ull << 10) | (2ull << 8) | ((priv ? 0ull : 1ull) << 6) | (0ull << 2) | 0x3ull;
     for (uint32_t p = 0; p < pages; ++p) {
         uint32_t va = iova_base + p * 4096u;
         uint32_t l3_idx = (va >> 12) & 0x1ffu;
         uint64_t pa = kvtophys(reinterpret_cast<uintptr_t>(kva_base) + p * 4096u);
-        l3[l3_idx] = (pa & ~0xfffull) | kLeafFlags;
+        l3[l3_idx] = (pa & ~0xfffull) | leaf_flags;
     }
 }
 
@@ -351,6 +355,7 @@ static bool setup_gmu_smmu(uintptr_t smmu_va, uint32_t *out_cb_off) {
     memset(g_smmu_l3_hi, 0, sizeof(g_smmu_l3_hi));
     memset(g_gmu_icache, 0, sizeof(g_gmu_icache));
     memset(g_gmu_dcache, 0, sizeof(g_gmu_dcache));
+    memset(g_gmu_dummy, 0, sizeof(g_gmu_dummy));
     memset(g_gmu_log, 0, sizeof(g_gmu_log));
     memset(g_gmu_hfi, 0, sizeof(g_gmu_hfi));
 
@@ -360,17 +365,18 @@ static bool setup_gmu_smmu(uintptr_t smmu_va, uint32_t *out_cb_off) {
     uint64_t l2_hi_pa = kvtophys(reinterpret_cast<uintptr_t>(g_smmu_l2_hi));
     uint64_t l3_hi_pa = kvtophys(reinterpret_cast<uintptr_t>(g_smmu_l3_hi));
 
-    // Low VA [0x00000000..0x001fffff]: icache @ 0x04000 (60p), dcache @ 0x44000 (60p)
+    // Low VA [0x00000000..0x001fffff]: icache @ 0x04000 (60p, PRIV), dcache @ 0x44000 (60p, PRIV)
     g_smmu_l1[0]       = (l2_lo_pa & ~0xfffull) | 0x3ull;
     g_smmu_l2_lo[0]    = (l3_lo_pa & ~0xfffull) | 0x3ull;
-    map_smmu_4k_range(g_smmu_l3_lo, kIovaIcache, g_gmu_icache, 60);
-    map_smmu_4k_range(g_smmu_l3_lo, kIovaDcache, g_gmu_dcache, 60);
+    map_smmu_4k_range(g_smmu_l3_lo, kIovaIcache, g_gmu_icache, 60, true);
+    map_smmu_4k_range(g_smmu_l3_lo, kIovaDcache, g_gmu_dcache, 60, true);
 
-    // High VA [0x60000000..0x601fffff]: log @ 0x60008000 (4p), hfi @ 0x6000c000 (4p)
+    // High VA [0x60000000..0x601fffff]: dummy @ 0x60000000 (1p, PRIV), log @ 0x60008000 (4p, USER), hfi @ 0x6000c000 (4p, USER)
     g_smmu_l1[1]       = (l2_hi_pa & ~0xfffull) | 0x3ull;
     g_smmu_l2_hi[0x100]= (l3_hi_pa & ~0xfffull) | 0x3ull;
-    map_smmu_4k_range(g_smmu_l3_hi, kIovaLog, g_gmu_log, 4);
-    map_smmu_4k_range(g_smmu_l3_hi, kIovaHfi, g_gmu_hfi, 4);
+    map_smmu_4k_range(g_smmu_l3_hi, kIovaDummy, g_gmu_dummy, 1, true);
+    map_smmu_4k_range(g_smmu_l3_hi, kIovaLog,   g_gmu_log,   4, false);
+    map_smmu_4k_range(g_smmu_l3_hi, kIovaHfi,   g_gmu_hfi,   4, false);
 
     dcache_civac(g_smmu_l1, sizeof(g_smmu_l1));
     dcache_civac(g_smmu_l2_lo, sizeof(g_smmu_l2_lo));
@@ -379,6 +385,7 @@ static bool setup_gmu_smmu(uintptr_t smmu_va, uint32_t *out_cb_off) {
     dcache_civac(g_smmu_l3_hi, sizeof(g_smmu_l3_hi));
     dcache_civac(g_gmu_icache, sizeof(g_gmu_icache));
     dcache_civac(g_gmu_dcache, sizeof(g_gmu_dcache));
+    dcache_civac(g_gmu_dummy, sizeof(g_gmu_dummy));
     dcache_civac(g_gmu_log, sizeof(g_gmu_log));
     dcache_civac(g_gmu_hfi, sizeof(g_gmu_hfi));
 
@@ -870,8 +877,25 @@ static void run_probe(uint32_t mode) {
     bool ok_s = ok_c && hfi_send_modern(gmu_va, 10u, nullptr,     0u, &err);
     printf("GkX5xGpu: [M5] Modern HFI perf=%u bw=%u core=%u start=%u err=0x%x\n",
            ok_p ? 1u : 0u, ok_b ? 1u : 0u, ok_c ? 1u : 0u, ok_s ? 1u : 0u, err);
+    if (!ok_s) {
+        uint32_t cb4_fsr2 = rd32(smmu_va, gmu_cb_off + 0x58);
+        uint64_t cb4_far2 = static_cast<uint64_t>(rd32(smmu_va, gmu_cb_off + 0x60))
+                          | (static_cast<uint64_t>(rd32(smmu_va, gmu_cb_off + 0x64)) << 32);
+        printf("GkX5xGpu: [M5-DBG] cmd=%u/%u resp=%u/%u dbg=%u/%u intr=0x%x ao=0x%x hfi_st=0x%x cb4_fsr=0x%x far=0x%llx\n",
+               hfi_rd32(24u + 40u), hfi_rd32(24u + 44u),
+               hfi_rd32(72u + 40u), hfi_rd32(72u + 44u),
+               hfi_rd32(120u + 40u), hfi_rd32(120u + 44u),
+               rd32(gmu_va, kGmuGmu2HostIntrInfo * 4u),
+               rd32(gmu_va, 0x9305u * 4u),
+               rd32(gmu_va, kGmuHfiCtrlStatus * 4u),
+               cb4_fsr2, static_cast<unsigned long long>(cb4_far2));
+        printf("GkX5xGpu: [M5-DBG] resp0..3=%x %x %x %x dbg0..3=%x %x %x %x\n",
+               hfi_rd32(8192u + 0u), hfi_rd32(8192u + 4u), hfi_rd32(8192u + 8u), hfi_rd32(8192u + 12u),
+               hfi_rd32(12288u + 0u), hfi_rd32(12288u + 4u), hfi_rd32(12288u + 8u), hfi_rd32(12288u + 12u));
+        flush_log();
+        return;
+    }
     flush_log();
-    if (!ok_s) return;
     if (mode < 6) return;
 
     // ---- Stage 6: Vote GX freq (514 MHz) + Modern OOB_GPU_SET + Read GPU RBBM_STATUS! ----
@@ -889,13 +913,14 @@ static void run_probe(uint32_t mode) {
 
     uint32_t gx_gdscr = rd32(gpucc_va, kGpuccGxGdscr);
     uint32_t pll0_l   = rd32(gpucc_va, kGpuccPll0LVal) & 0xffu;
+    uint32_t sptp_st  = rd32(gmu_va, 0x50d0u * 4u);
     uint32_t rbbm_st  = 0xdeadbeefu;
     if (oob_ok && (gx_gdscr & (1u << 31))) {
         uintptr_t gpu_va = ml_io_map(kPhysGpu, kSizeGpu);
         if (gpu_va) rbbm_st = rd32(gpu_va, 0x0210u * 4u);
     }
-    printf("GkX5xGpu: [M6] GX vote=%u(err=0x%x) oob=%u gx_gdscr=0x%x pll0_l=%u(~%uMHz) RBBM_STATUS=0x%x!\n",
-           ok_v ? 1u : 0u, err, oob_ok ? 1u : 0u, gx_gdscr, pll0_l, (pll0_l * 192u) / 10u, rbbm_st);
+    printf("GkX5xGpu: [M6] GX vote=%u(err=0x%x) oob=%u gx_gdscr=0x%x sptp=0x%x pll0_l=%u(~%uMHz) RBBM_STATUS=0x%x!\n",
+           ok_v ? 1u : 0u, err, oob_ok ? 1u : 0u, gx_gdscr, sptp_st, pll0_l, (pll0_l * 192u) / 10u, rbbm_st);
     flush_log();
 #endif
 }
