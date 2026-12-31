@@ -172,6 +172,7 @@ static inline uint64_t abs_to_us(uint64_t dabs) {
 }
 
 static XhciState g_xhci = {};
+static uintptr_t g_xhci_active_phys = 0;
 static IOService *g_gkx5x_block = nullptr;
 static char g_xhci_diag[1024] = {};
 static uint32_t g_xhci_diag_len = 0;
@@ -895,6 +896,7 @@ static bool xhci_bringup_one(XhciState *x, uintptr_t phys_base) {
             uint32_t pmsc = mmio32(x->op, p_off + 0x04);
             uint32_t li = mmio32(x->op, p_off + 0x08);
             uint32_t psc = mmio32(x->op, p_off);
+            g_xhci_active_phys = phys_base;
             xhci_diag_append("OK] ");
             printf("GkX5xXhciBlock: active @ 0x%lx p%u spd=%u PORTSC=0x%08x PMSC=0x%08x LI=0x%08x mps=%u/%u burst=%u/%u\n",
                    (unsigned long)phys_base, p, speed, psc, pmsc, li,
@@ -1218,6 +1220,862 @@ static void gkx5x_bootlog_flusher(void *, wait_result_t) {
     }
 }
 
+// =========================================================================
+// Real USB HID Host Poller (Keyboard + Mouse + Huawei 12D1:10B8 Touchpad)
+// Probes all non-storage SC8180XP xHCI controllers (0x0a400000 internal pogo
+// + 0x0a800000 second USB-C port, or whichever two are not claimed by g_xhci).
+// =========================================================================
+extern "C" void gkx5x_hid_post_kbd(const uint8_t rep8[8]) __attribute__((weak_import));
+extern "C" void gkx5x_hid_post_mouse(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel) __attribute__((weak_import));
+extern "C" void gkx5x_hid_post_consumer(uint8_t bits) __attribute__((weak_import));
+
+static constexpr uint32_t kHidMaxSlots = 12;
+static constexpr uint32_t kHidMaxEps   = 16;
+static constexpr size_t   kHidArenaSz  = 256 * 1024;
+static uint8_t g_hid_arenas[2][kHidArenaSz] __attribute__((aligned(4096)));
+
+static constexpr uint32_t kHOffDcbaa   = 0x00000;
+static constexpr uint32_t kHOffSpArr   = 0x01000;
+static constexpr uint32_t kHOffCmdRing = 0x02000;
+static constexpr uint32_t kHOffEvtRing = 0x03000;
+static constexpr uint32_t kHOffErst    = 0x04000;
+static constexpr uint32_t kHOffInCtx   = 0x05000;
+static constexpr uint32_t kHOffCtrlBuf = 0x06000;
+static constexpr uint32_t kHOffHubRing = 0x07000;
+static constexpr uint32_t kHOffEpRing0 = 0x08000; // 16 * 2048 B = 32 KiB
+static constexpr uint32_t kHOffEpBuf0  = 0x10000; // 16 * 64 B = 1 KiB
+static constexpr uint32_t kHOffDevCtx0 = 0x11000; // 12 * 4096 B = 48 KiB
+static constexpr uint32_t kHOffEp0Rng0 = 0x20000; // 12 * 4096 B = 48 KiB
+static constexpr uint32_t kHOffSpPages = 0x2C000; // 20 * 4096 B = 80 KiB
+
+struct HidField {
+    bool valid;
+    uint16_t bit_off;
+    uint8_t  bit_sz;
+    uint8_t  count;
+    int32_t  lmax;
+};
+
+struct HidEp {
+    bool active;
+    uint8_t slot;
+    uint8_t dci;
+    uint8_t intf;
+    uint8_t mode; // 0=report-parsed, 1=boot-kbd, 2=boot-mouse
+    uint16_t vid, pid;
+    uint16_t mps;
+    uint8_t *buf;
+    uint64_t buf_phys;
+    Ring ring;
+    uint32_t pkt_count;
+
+    bool uses_rid;
+    bool has_kbd;
+    uint8_t kbd_rid;
+    uint16_t kbd_mod_bit;
+    uint16_t kbd_keys_bit;
+    uint8_t kbd_keys_cnt;
+
+    bool has_mouse;
+    uint8_t mouse_rid;
+    HidField m_btn, m_x, m_y, m_w;
+
+    bool has_ptp;
+    uint8_t ptp_rid;
+    HidField p_tip, p_x, p_y, p_cnt, p_btn;
+    bool ptp_prev_down;
+    int32_t ptp_prev_x, ptp_prev_y;
+    uint8_t ptp_prev_cnt;
+};
+
+struct HidXhci {
+    uintptr_t phys_base;
+    uintptr_t base, op, rt, db;
+    uint32_t ctx_size, max_ports, max_slots, max_scratch;
+    uint8_t *arena_v;
+    uint64_t arena_p;
+    Ring cmd;
+    Trb *evt_v;
+    uint64_t evt_p;
+    uint32_t evt_size, evt_deq, evt_cycle;
+    Ring ep0[kHidMaxSlots + 1];
+    HidEp eps[kHidMaxEps];
+    uint32_t num_eps;
+    uint32_t enum_port_mask;
+    bool ready;
+};
+
+static HidXhci g_hid_xhci[2] = {};
+
+static uint32_t hid_extract_u32(const uint8_t *data, uint32_t len, uint16_t bit_off, uint8_t bit_sz) {
+    if (!bit_sz || bit_sz > 32) return 0;
+    uint32_t val = 0;
+    for (uint8_t b = 0; b < bit_sz; ++b) {
+        uint32_t pos = bit_off + b;
+        uint32_t byte_i = pos >> 3;
+        if (byte_i >= len) break;
+        if (data[byte_i] & (1u << (pos & 7u))) val |= (1u << b);
+    }
+    return val;
+}
+
+static int32_t hid_extract_s32(const uint8_t *data, uint32_t len, uint16_t bit_off, uint8_t bit_sz) {
+    uint32_t u = hid_extract_u32(data, len, bit_off, bit_sz);
+    if (bit_sz > 0 && bit_sz < 32 && (u & (1u << (bit_sz - 1u)))) {
+        u |= ~((1u << bit_sz) - 1u);
+    }
+    return static_cast<int32_t>(u);
+}
+
+static int8_t clamp_i8(int32_t v) {
+    if (v > 127) return 127;
+    if (v < -127) return -127;
+    return static_cast<int8_t>(v);
+}
+
+static void hid_parse_rdesc(HidEp *ep, const uint8_t *desc, uint16_t len) {
+    uint16_t up = 0, app_up = 0, app_u = 0;
+    int32_t lmin = 0, lmax = 0;
+    uint32_t rsize = 0, rcnt = 0;
+    uint8_t rid = 0;
+    int coll_depth = 0;
+    struct GState { uint16_t up; int32_t lmin, lmax; uint32_t rsize, rcnt; uint8_t rid; };
+    GState stack[4] = {};
+    int sp = 0;
+    uint16_t usages[16] = {};
+    uint32_t nusages = 0;
+    uint16_t umin = 0, umax = 0;
+    bool has_umin = false;
+    uint16_t rid_bits[256];
+    memset(rid_bits, 0, sizeof(rid_bits));
+
+    for (uint16_t i = 0; i < len; ) {
+        uint8_t b0 = desc[i++];
+        if (b0 == 0xfe) {
+            if (i + 2 > len) break;
+            uint8_t dsz = desc[i];
+            i = static_cast<uint16_t>(i + 2u + dsz);
+            continue;
+        }
+        uint8_t sz = b0 & 3u;
+        if (sz == 3u) sz = 4u;
+        uint8_t type = (b0 >> 2) & 3u;
+        uint8_t tag  = (b0 >> 4) & 0xfu;
+        if (i + sz > len) break;
+        uint32_t uval = 0;
+        for (uint8_t k = 0; k < sz; ++k) uval |= static_cast<uint32_t>(desc[i + k]) << (k * 8u);
+        int32_t sval = static_cast<int32_t>(uval);
+        if (sz == 1 && (uval & 0x80u)) sval |= ~0xff;
+        else if (sz == 2 && (uval & 0x8000u)) sval |= ~0xffff;
+        i = static_cast<uint16_t>(i + sz);
+
+        if (type == 1) { // Global
+            switch (tag) {
+                case 0x0: up = static_cast<uint16_t>(uval); break;
+                case 0x1: lmin = sval; break;
+                case 0x2: lmax = sval; break;
+                case 0x7: rsize = uval; break;
+                case 0x8: rid = static_cast<uint8_t>(uval & 0xffu); ep->uses_rid = true; break;
+                case 0x9: rcnt = uval; break;
+                case 0xa: if (sp < 4) stack[sp++] = { up, lmin, lmax, rsize, rcnt, rid }; break;
+                case 0xb: if (sp > 0) { GState &g = stack[--sp]; up = g.up; lmin = g.lmin; lmax = g.lmax; rsize = g.rsize; rcnt = g.rcnt; rid = g.rid; } break;
+                default: break;
+            }
+        } else if (type == 2) { // Local
+            if (tag == 0x0) {
+                if (nusages < 16) usages[nusages++] = static_cast<uint16_t>(uval & 0xffffu);
+            } else if (tag == 0x1) { umin = static_cast<uint16_t>(uval & 0xffffu); has_umin = true; }
+            else if (tag == 0x2) { umax = static_cast<uint16_t>(uval & 0xffffu); }
+        } else if (type == 0) { // Main
+            if (tag == 0xa) { // Collection
+                if (coll_depth == 0 && uval == 1) {
+                    app_up = up;
+                    app_u = nusages ? usages[0] : (has_umin ? umin : 0u);
+                }
+                coll_depth++;
+            } else if (tag == 0xc) { // End Collection
+                if (coll_depth > 0) coll_depth--;
+                if (coll_depth == 0) { app_up = 0; app_u = 0; }
+            } else if (tag == 0x8) { // Input
+                uint16_t bit_cur = rid_bits[rid];
+                bool is_data = (uval & 1u) == 0;
+                bool is_var  = (uval & 2u) != 0;
+                if (is_data && rsize > 0 && rcnt > 0) {
+                    if (app_up == 0x01 && app_u == 0x06) {
+                        ep->has_kbd = true;
+                        ep->kbd_rid = rid;
+                        if (up == 0x07 && rsize == 1 && rcnt == 8 && ((has_umin && umin == 0xe0) || (nusages && usages[0] == 0xe0))) {
+                            ep->kbd_mod_bit = bit_cur;
+                        } else if (up == 0x07 && rsize == 8 && rcnt >= 6 && !is_var) {
+                            ep->kbd_keys_bit = bit_cur;
+                            ep->kbd_keys_cnt = static_cast<uint8_t>(rcnt > 6 ? 6 : rcnt);
+                        }
+                    } else if (app_up == 0x01 && (app_u == 0x02 || app_u == 0x01)) {
+                        ep->has_mouse = true;
+                        ep->mouse_rid = rid;
+                        if (up == 0x09 && !ep->m_btn.valid) {
+                            ep->m_btn = { true, bit_cur, static_cast<uint8_t>(rsize), static_cast<uint8_t>(rcnt > 8 ? 8 : rcnt), lmax };
+                        } else if (up == 0x01 && is_var) {
+                            for (uint32_t k = 0; k < rcnt; ++k) {
+                                uint16_t u = (k < nusages) ? usages[k] : (has_umin ? static_cast<uint16_t>(umin + k) : 0u);
+                                uint16_t bo = static_cast<uint16_t>(bit_cur + k * rsize);
+                                if (u == 0x30 && !ep->m_x.valid) ep->m_x = { true, bo, static_cast<uint8_t>(rsize), 1, lmax };
+                                else if (u == 0x31 && !ep->m_y.valid) ep->m_y = { true, bo, static_cast<uint8_t>(rsize), 1, lmax };
+                                else if (u == 0x38 && !ep->m_w.valid) ep->m_w = { true, bo, static_cast<uint8_t>(rsize), 1, lmax };
+                            }
+                        }
+                    } else if (app_up == 0x0d && (app_u == 0x05 || app_u == 0x04)) {
+                        ep->has_ptp = true;
+                        ep->ptp_rid = rid;
+                        if (up == 0x09 && !ep->p_btn.valid) {
+                            ep->p_btn = { true, bit_cur, static_cast<uint8_t>(rsize), static_cast<uint8_t>(rcnt > 3 ? 3 : rcnt), lmax };
+                        } else if (is_var) {
+                            for (uint32_t k = 0; k < rcnt; ++k) {
+                                uint16_t u = (k < nusages) ? usages[k] : (has_umin ? static_cast<uint16_t>(umin + k) : 0u);
+                                uint16_t bo = static_cast<uint16_t>(bit_cur + k * rsize);
+                                if (up == 0x0d && u == 0x42 && !ep->p_tip.valid) ep->p_tip = { true, bo, static_cast<uint8_t>(rsize), 1, lmax };
+                                else if (up == 0x0d && u == 0x54 && !ep->p_cnt.valid) ep->p_cnt = { true, bo, static_cast<uint8_t>(rsize), 1, lmax };
+                                else if (up == 0x01 && u == 0x30 && !ep->p_x.valid) ep->p_x = { true, bo, static_cast<uint8_t>(rsize), 1, lmax > 0 ? lmax : 1000 };
+                                else if (up == 0x01 && u == 0x31 && !ep->p_y.valid) ep->p_y = { true, bo, static_cast<uint8_t>(rsize), 1, lmax > 0 ? lmax : 1000 };
+                            }
+                        }
+                    }
+                }
+                rid_bits[rid] = static_cast<uint16_t>(rid_bits[rid] + rsize * rcnt);
+            }
+            nusages = 0; umin = 0; umax = 0; has_umin = false;
+        }
+    }
+    (void)lmin; (void)umax;
+}
+
+static void hid_dispatch_report(HidEp *ep, const uint8_t *data, uint32_t len) {
+    if (!ep || !data || !len) return;
+    ep->pkt_count++;
+    if (ep->pkt_count <= 4) {
+        printf("GkX5xUsbHid: pkt#%u %04x:%04x if=%u m=%u len=%u [",
+               ep->pkt_count, ep->vid, ep->pid, ep->intf, ep->mode, len);
+        uint32_t show = len < 12 ? len : 12;
+        for (uint32_t i = 0; i < show; ++i) printf("%s%02x", i ? " " : "", data[i]);
+        printf("]\n");
+    }
+
+    if (ep->mode == 1) { // Boot Keyboard
+        if (len >= 8 && &gkx5x_hid_post_kbd) gkx5x_hid_post_kbd(data);
+        return;
+    }
+    if (ep->mode == 2) { // Boot Mouse
+        if (len >= 3 && &gkx5x_hid_post_mouse) {
+            uint8_t btn = data[0] & 0x1fu;
+            int8_t dx = static_cast<int8_t>(data[1]);
+            int8_t dy = static_cast<int8_t>(data[2]);
+            int8_t wh = (len >= 4) ? static_cast<int8_t>(data[3]) : 0;
+            gkx5x_hid_post_mouse(btn, dx, dy, wh);
+        }
+        return;
+    }
+
+    uint8_t rid = ep->uses_rid ? data[0] : 0u;
+    const uint8_t *pay = ep->uses_rid ? (data + 1) : data;
+    uint32_t plen = ep->uses_rid ? (len > 1 ? len - 1 : 0) : len;
+    if (!plen) return;
+
+    if (ep->has_kbd && rid == ep->kbd_rid && &gkx5x_hid_post_kbd) {
+        uint8_t rep8[8] = {};
+        rep8[0] = static_cast<uint8_t>(hid_extract_u32(pay, plen, ep->kbd_mod_bit, 8));
+        uint8_t cnt = ep->kbd_keys_cnt ? ep->kbd_keys_cnt : 6u;
+        if (cnt > 6) cnt = 6;
+        uint16_t kbit = ep->kbd_keys_bit ? ep->kbd_keys_bit : 16u;
+        for (uint8_t k = 0; k < cnt; ++k) {
+            rep8[2 + k] = static_cast<uint8_t>(hid_extract_u32(pay, plen, static_cast<uint16_t>(kbit + k * 8u), 8));
+        }
+        gkx5x_hid_post_kbd(rep8);
+        return;
+    }
+
+    if (ep->has_mouse && rid == ep->mouse_rid && &gkx5x_hid_post_mouse) {
+        uint8_t btn = ep->m_btn.valid
+            ? static_cast<uint8_t>(hid_extract_u32(pay, plen, ep->m_btn.bit_off, static_cast<uint8_t>(ep->m_btn.bit_sz * ep->m_btn.count)))
+            : 0u;
+        int32_t dx = ep->m_x.valid ? hid_extract_s32(pay, plen, ep->m_x.bit_off, ep->m_x.bit_sz) : 0;
+        int32_t dy = ep->m_y.valid ? hid_extract_s32(pay, plen, ep->m_y.bit_off, ep->m_y.bit_sz) : 0;
+        int32_t wh = ep->m_w.valid ? hid_extract_s32(pay, plen, ep->m_w.bit_off, ep->m_w.bit_sz) : 0;
+        gkx5x_hid_post_mouse(btn, clamp_i8(dx), clamp_i8(dy), clamp_i8(wh));
+        return;
+    }
+
+    if (ep->has_ptp && rid == ep->ptp_rid && &gkx5x_hid_post_mouse) {
+        bool tip = ep->p_tip.valid ? (hid_extract_u32(pay, plen, ep->p_tip.bit_off, ep->p_tip.bit_sz) != 0) : false;
+        uint8_t btn = ep->p_btn.valid
+            ? static_cast<uint8_t>(hid_extract_u32(pay, plen, ep->p_btn.bit_off, static_cast<uint8_t>(ep->p_btn.bit_sz * ep->p_btn.count)))
+            : 0u;
+        uint8_t cnt = ep->p_cnt.valid ? static_cast<uint8_t>(hid_extract_u32(pay, plen, ep->p_cnt.bit_off, ep->p_cnt.bit_sz)) : (tip ? 1u : 0u);
+        int32_t x = ep->p_x.valid ? static_cast<int32_t>(hid_extract_u32(pay, plen, ep->p_x.bit_off, ep->p_x.bit_sz)) : 0;
+        int32_t y = ep->p_y.valid ? static_cast<int32_t>(hid_extract_u32(pay, plen, ep->p_y.bit_off, ep->p_y.bit_sz)) : 0;
+        int32_t dx = 0, dy = 0, wh = 0;
+        if (tip && ep->ptp_prev_down && cnt == ep->ptp_prev_cnt) {
+            int32_t sx = (ep->p_x.lmax > 100) ? ep->p_x.lmax : 1000;
+            int32_t sy = (ep->p_y.lmax > 100) ? ep->p_y.lmax : 1000;
+            int32_t rx = ((x - ep->ptp_prev_x) * 1400) / sx;
+            int32_t ry = ((y - ep->ptp_prev_y) * 900) / sy;
+            if (cnt >= 2) {
+                wh = clamp_i8(-ry / 4);
+            } else {
+                dx = rx; dy = ry;
+            }
+        }
+        ep->ptp_prev_down = tip;
+        ep->ptp_prev_x = x;
+        ep->ptp_prev_y = y;
+        ep->ptp_prev_cnt = cnt;
+        if (dx || dy || wh || btn) {
+            gkx5x_hid_post_mouse(btn, clamp_i8(dx), clamp_i8(dy), clamp_i8(wh));
+        } else if (!tip) {
+            gkx5x_hid_post_mouse(0, 0, 0, 0);
+        }
+    }
+}
+
+static bool hid_poll_evt(HidXhci *c, uint32_t want_type, Trb *out, uint32_t timeout_ms) {
+    uint64_t deadline = 0;
+    clock_interval_to_deadline(timeout_ms, kMillisecondScale, &deadline);
+    for (;;) {
+        Trb *e = &c->evt_v[c->evt_deq];
+        dcache_civac(e, sizeof(Trb));
+        if ((e->ctrl & 1u) == c->evt_cycle) {
+            Trb copy = *e;
+            c->evt_deq++;
+            if (c->evt_deq >= c->evt_size) { c->evt_deq = 0; c->evt_cycle ^= 1u; }
+            uint64_t erdp = c->evt_p + static_cast<uint64_t>(c->evt_deq) * sizeof(Trb);
+            mmio64_w(c->rt + 0x20, 0x18, erdp | (1ull << 3));
+            uint32_t type = (copy.ctrl >> 10) & 0x3fu;
+            if (type == want_type) { if (out) *out = copy; return true; }
+        }
+        if (mach_absolute_time() >= deadline) return false;
+        IOSleep(1);
+    }
+}
+
+static bool hid_cmd(HidXhci *c, uint64_t param, uint32_t ctrl, Trb *out) {
+    ring_push(&c->cmd, param, 0, ctrl);
+    mmio32_w(c->db, 0, 0);
+    if (!hid_poll_evt(c, 33, out, 500)) return false;
+    return ((out->status >> 24) & 0xffu) == 1u;
+}
+
+static bool hid_ctrl_xfer(HidXhci *c, uint32_t slot, uint8_t bmReq, uint8_t bReq,
+                          uint16_t wVal, uint16_t wIdx, uint16_t wLen, void *buf) {
+    if (wLen > 4096) return false;
+    Ring *ep0 = &c->ep0[slot];
+    uint64_t setup = static_cast<uint64_t>(bmReq)
+                   | (static_cast<uint64_t>(bReq) << 8)
+                   | (static_cast<uint64_t>(wVal) << 16)
+                   | (static_cast<uint64_t>(wIdx) << 32)
+                   | (static_cast<uint64_t>(wLen) << 48);
+    bool dir_in = (bmReq & 0x80u) != 0;
+    uint32_t trt = (wLen == 0) ? 0u : (dir_in ? 3u : 2u);
+    ring_push(ep0, setup, 8u, (2u << 10) | (1u << 6) | (trt << 16));
+    if (wLen > 0) {
+        uint8_t *cbuf = c->arena_v + kHOffCtrlBuf;
+        uint64_t cphys = c->arena_p + kHOffCtrlBuf;
+        if (!dir_in && buf) memcpy(cbuf, buf, wLen);
+        else memset(cbuf, 0, wLen);
+        dcache_civac(cbuf, wLen);
+        ring_push(ep0, cphys, wLen, (3u << 10) | (dir_in ? (1u << 16) : 0u));
+    }
+    uint32_t status_dir = (wLen > 0 && dir_in) ? 0u : (1u << 16);
+    ring_push(ep0, 0, 0, (4u << 10) | (1u << 5) | status_dir);
+    mmio32_w(c->db, slot * 4, 1);
+
+    Trb ev = {};
+    if (!hid_poll_evt(c, 32, &ev, 500)) return false;
+    uint32_t cc = (ev.status >> 24) & 0xffu;
+    if (cc != 1 && cc != 13) return false;
+    if (wLen > 0 && dir_in && buf) {
+        uint8_t *cbuf = c->arena_v + kHOffCtrlBuf;
+        dcache_civac(cbuf, wLen);
+        memcpy(buf, cbuf, wLen);
+    }
+    return true;
+}
+
+static uint32_t hid_addr_dev(HidXhci *c, uint32_t root_port, uint32_t route,
+                             uint32_t speed, uint32_t parent_slot, uint32_t parent_port) {
+    Trb ev = {};
+    if (!hid_cmd(c, 0, (9u << 10), &ev)) return 0;
+    uint32_t slot = (ev.ctrl >> 24) & 0xffu;
+    if (slot == 0 || slot > kHidMaxSlots) return 0;
+
+    uint64_t *dcbaa = reinterpret_cast<uint64_t *>(c->arena_v + kHOffDcbaa);
+    uint32_t dctx_off = kHOffDevCtx0 + (slot - 1) * 4096u;
+    memset(c->arena_v + dctx_off, 0, 4096);
+    dcbaa[slot] = c->arena_p + dctx_off;
+    dcache_civac(&dcbaa[slot], 8);
+    dcache_civac(c->arena_v + dctx_off, 4096);
+
+    ring_init(&c->ep0[slot], c->arena_v, c->arena_p, kHOffEp0Rng0 + (slot - 1) * 4096u, 64);
+
+    uint32_t ep0_mps = (speed == 4 || speed == 5) ? 512u : (speed == 3 ? 64u : 8u);
+    uint8_t *ictx = c->arena_v + kHOffInCtx;
+    memset(ictx, 0, 4096);
+    uint32_t *icc = reinterpret_cast<uint32_t *>(ictx);
+    icc[1] = (1u << 0) | (1u << 1);
+    uint32_t *sctx = reinterpret_cast<uint32_t *>(ictx + c->ctx_size);
+    sctx[0] = (1u << 27) | (speed << 20) | (route & 0xfffffu);
+    sctx[1] = (root_port << 16);
+    if (parent_slot && speed < 3) {
+        sctx[2] = (parent_slot & 0xffu) | ((parent_port & 0xffu) << 8);
+    }
+    uint32_t *ep0c = reinterpret_cast<uint32_t *>(ictx + 2 * c->ctx_size);
+    ep0c[1] = (3u << 1) | (4u << 3) | (ep0_mps << 16);
+    uint64_t ep0_deq = c->ep0[slot].phys | 1ull;
+    memcpy(&ep0c[2], &ep0_deq, 8);
+    ep0c[4] = 8u;
+    dcache_civac(ictx, 4096);
+
+    if (!hid_cmd(c, c->arena_p + kHOffInCtx, (11u << 10) | (slot << 24), &ev)) return 0;
+    IOSleep(10);
+    return slot;
+}
+
+static uint32_t hid_calc_xhci_interval(uint32_t speed, uint8_t bInterval) {
+    uint32_t iv = 6;
+    if (speed >= 3) {
+        iv = (bInterval >= 1 && bInterval <= 16) ? static_cast<uint32_t>(bInterval - 1u) : 6u;
+    } else {
+        uint32_t uframes = static_cast<uint32_t>(bInterval ? bInterval : 8u) * 8u;
+        iv = 3;
+        while ((1u << (iv + 1u)) <= uframes && iv < 10) iv++;
+    }
+    if (iv < 3) iv = 3;
+    if (iv > 10) iv = 10;
+    return iv;
+}
+
+static void hid_arm_ep(HidXhci *c, HidEp *ep) {
+    if (!ep->active) return;
+    memset(ep->buf, 0, ep->mps);
+    dcache_civac(ep->buf, ep->mps);
+    ring_push(&ep->ring, ep->buf_phys, ep->mps, (1u << 10) | (1u << 5) | (1u << 2));
+    mmio32_w(c->db, ep->slot * 4, ep->dci);
+}
+
+static void hid_enum_device(HidXhci *c, uint32_t root_port, uint32_t route,
+                            uint32_t speed, uint32_t parent_slot, uint32_t parent_port, int depth) {
+    uint32_t slot = hid_addr_dev(c, root_port, route, speed, parent_slot, parent_port);
+    if (!slot) return;
+
+    uint8_t dev_desc[18] = {};
+    if (!hid_ctrl_xfer(c, slot, 0x80, 6, 0x0100, 0, 18, dev_desc)) return;
+    uint16_t vid = static_cast<uint16_t>(dev_desc[8] | (dev_desc[9] << 8));
+    uint16_t pid = static_cast<uint16_t>(dev_desc[10] | (dev_desc[11] << 8));
+
+    uint8_t cfg_hdr[9] = {};
+    if (!hid_ctrl_xfer(c, slot, 0x80, 6, 0x0200, 0, 9, cfg_hdr)) return;
+    uint16_t cfg_len = static_cast<uint16_t>(cfg_hdr[2] | (cfg_hdr[3] << 8));
+    if (cfg_len > 1024) cfg_len = 1024;
+    uint8_t cfg[1024] = {};
+    if (!hid_ctrl_xfer(c, slot, 0x80, 6, 0x0200, 0, cfg_len, cfg)) return;
+
+    printf("GkX5xUsbHid: found 0x%lx p%u d%d s%u %04x:%04x cls=%02x cfg=%uB\n",
+           (unsigned long)c->phys_base, root_port, depth, slot, vid, pid, dev_desc[4], cfg_len);
+
+    // 1. If USB Hub, configure and walk downstream ports recursively.
+    if (dev_desc[4] == 0x09 && depth < 3) {
+        if (!hid_ctrl_xfer(c, slot, 0x00, 9, cfg[5], 0, 0, nullptr)) return;
+        uint8_t hub_desc[9] = {};
+        uint16_t htype = (speed >= 4) ? 0x2a00u : 0x2900u;
+        if (!hid_ctrl_xfer(c, slot, 0xA0, 6, htype, 0, 9, hub_desc)) return;
+        uint8_t nports = hub_desc[2];
+        uint32_t pwr_ms = static_cast<uint32_t>(hub_desc[5]) * 2u + 100u;
+        uint8_t ttt = (hub_desc[3] >> 5) & 3u;
+
+        uint8_t intr_ep = 0, intr_iv = 12;
+        uint16_t intr_mps = 1;
+        for (uint16_t off = 0; off + 2 <= cfg_len; ) {
+            uint8_t blen = cfg[off], btype = cfg[off + 1];
+            if (blen < 2 || off + blen > cfg_len) break;
+            if (btype == 5 && blen >= 7 && (cfg[off + 3] & 3u) == 3u && (cfg[off + 2] & 0x80u)) {
+                intr_ep = cfg[off + 2];
+                intr_mps = (cfg[off + 4] | (cfg[off + 5] << 8)) & 0x7ffu;
+                intr_iv = cfg[off + 6];
+                break;
+            }
+            off += blen;
+        }
+        uint32_t intr_dci = intr_ep ? (static_cast<uint32_t>(intr_ep & 0xfu) * 2u + 1u) : 0u;
+        uint8_t *ictx = c->arena_v + kHOffInCtx;
+        memset(ictx, 0, 4096);
+        uint32_t *icc = reinterpret_cast<uint32_t *>(ictx);
+        icc[1] = (1u << 0) | (intr_dci ? (1u << intr_dci) : 0u);
+        uint32_t dctx_off = kHOffDevCtx0 + (slot - 1) * 4096u;
+        dcache_civac(c->arena_v + dctx_off, c->ctx_size);
+        uint32_t *sctx = reinterpret_cast<uint32_t *>(ictx + c->ctx_size);
+        memcpy(sctx, c->arena_v + dctx_off, c->ctx_size);
+        uint32_t max_dci = intr_dci > 1 ? intr_dci : 1u;
+        sctx[0] = (sctx[0] & ~(0x1fu << 27)) | (max_dci << 27) | (1u << 26);
+        sctx[1] = (sctx[1] & ~(0xffu << 24)) | (static_cast<uint32_t>(nports) << 24);
+        if (speed == 3) sctx[2] = (sctx[2] & ~(3u << 16)) | (static_cast<uint32_t>(ttt) << 16);
+        if (intr_dci) {
+            Ring hr = {};
+            ring_init(&hr, c->arena_v, c->arena_p, kHOffHubRing, 32);
+            uint32_t *epc = reinterpret_cast<uint32_t *>(ictx + (1 + intr_dci) * c->ctx_size);
+            epc[0] = hid_calc_xhci_interval(speed, intr_iv) << 16;
+            epc[1] = (3u << 1) | (7u << 3) | (static_cast<uint32_t>(intr_mps) << 16);
+            uint64_t deq = hr.phys | 1ull;
+            memcpy(&epc[2], &deq, 8);
+            epc[4] = (static_cast<uint32_t>(intr_mps) << 16) | intr_mps;
+        }
+        dcache_civac(ictx, 4096);
+        Trb ev = {};
+        if (!hid_cmd(c, c->arena_p + kHOffInCtx, (12u << 10) | (slot << 24), &ev)) return;
+
+        if (speed >= 4) hid_ctrl_xfer(c, slot, 0x20, 12, static_cast<uint16_t>(depth), 0, 0, nullptr);
+        for (uint8_t hp = 1; hp <= nports; ++hp) hid_ctrl_xfer(c, slot, 0x23, 3, 8, hp, 0, nullptr);
+        IOSleep(pwr_ms);
+
+        for (uint8_t hp = 1; hp <= nports; ++hp) {
+            uint8_t pst[4] = {};
+            if (!hid_ctrl_xfer(c, slot, 0xA3, 0, 0, hp, 4, pst)) continue;
+            uint16_t st = static_cast<uint16_t>(pst[0] | (pst[1] << 8));
+            if (!(st & 1u)) continue;
+            if (!hid_ctrl_xfer(c, slot, 0x23, 3, 4, hp, 0, nullptr)) continue;
+            for (int t = 0; t < 100; ++t) {
+                IOSleep(2);
+                if (!hid_ctrl_xfer(c, slot, 0xA3, 0, 0, hp, 4, pst)) break;
+                st = static_cast<uint16_t>(pst[0] | (pst[1] << 8));
+                if (!(st & (1u << 4)) && (st & (1u << 1))) break;
+            }
+            hid_ctrl_xfer(c, slot, 0x23, 1, 20, hp, 0, nullptr);
+            hid_ctrl_xfer(c, slot, 0x23, 1, 16, hp, 0, nullptr);
+            IOSleep(20);
+            if (!hid_ctrl_xfer(c, slot, 0xA3, 0, 0, hp, 4, pst)) continue;
+            st = static_cast<uint16_t>(pst[0] | (pst[1] << 8));
+            if (!(st & (1u << 1))) continue;
+            uint32_t cspd = (speed >= 4) ? 4u : ((st & (1u << 10)) ? 3u : ((st & (1u << 9)) ? 2u : 1u));
+            uint32_t croute = route | (static_cast<uint32_t>(hp & 0xfu) << (depth * 4));
+            hid_enum_device(c, root_port, croute, cspd, slot, hp, depth + 1);
+        }
+        return;
+    }
+
+    // 2. Scan ALL HID interfaces on this device (handles composite devices like 12D1:10B8).
+    struct FoundIf {
+        uint8_t intf, alt, subcls, proto, ep_addr, interval;
+        uint16_t mps, rdesc_len;
+    };
+    FoundIf ifs[8] = {};
+    uint32_t nifs = 0;
+    bool in_hid = false;
+    int cur_if_idx = -1;
+
+    for (uint16_t off = 0; off + 2 <= cfg_len; ) {
+        uint8_t blen = cfg[off], btype = cfg[off + 1];
+        if (blen < 2 || off + blen > cfg_len) break;
+        if (btype == 4 && blen >= 9) {
+            if (cfg[off + 5] == 0x03 && cfg[off + 3] == 0 && nifs < 8) {
+                in_hid = true;
+                cur_if_idx = static_cast<int>(nifs++);
+                ifs[cur_if_idx].intf = cfg[off + 2];
+                ifs[cur_if_idx].alt = cfg[off + 3];
+                ifs[cur_if_idx].subcls = cfg[off + 6];
+                ifs[cur_if_idx].proto = cfg[off + 7];
+                ifs[cur_if_idx].rdesc_len = 256;
+            } else {
+                in_hid = false;
+                cur_if_idx = -1;
+            }
+        } else if (btype == 0x21 && blen >= 9 && in_hid && cur_if_idx >= 0) {
+            uint16_t rlen = static_cast<uint16_t>(cfg[off + 7] | (cfg[off + 8] << 8));
+            if (rlen > 0) ifs[cur_if_idx].rdesc_len = rlen;
+        } else if (btype == 5 && blen >= 7 && in_hid && cur_if_idx >= 0) {
+            uint8_t addr = cfg[off + 2];
+            uint8_t attr = cfg[off + 3] & 3u;
+            if (attr == 3 && (addr & 0x80u) && !ifs[cur_if_idx].ep_addr) {
+                ifs[cur_if_idx].ep_addr = addr;
+                uint16_t mps = (cfg[off + 4] | (cfg[off + 5] << 8)) & 0x7ffu;
+                if (mps == 0) mps = 8;
+                if (mps > 64) mps = 64;
+                ifs[cur_if_idx].mps = mps;
+                ifs[cur_if_idx].interval = cfg[off + 6];
+            }
+        }
+        off += blen;
+    }
+
+    uint32_t valid_ifs = 0;
+    for (uint32_t i = 0; i < nifs; ++i) if (ifs[i].ep_addr) valid_ifs++;
+    if (!valid_ifs) return;
+
+    if (!hid_ctrl_xfer(c, slot, 0x00, 9, cfg[5], 0, 0, nullptr)) return;
+
+    // Configure ALL HID Interrupt IN endpoints of this device in one CONFIGURE_ENDPOINT.
+    uint8_t *ictx = c->arena_v + kHOffInCtx;
+    memset(ictx, 0, 4096);
+    uint32_t *icc = reinterpret_cast<uint32_t *>(ictx);
+    icc[1] = (1u << 0);
+    uint32_t dctx_off = kHOffDevCtx0 + (slot - 1) * 4096u;
+    dcache_civac(c->arena_v + dctx_off, c->ctx_size);
+    uint32_t *sctx = reinterpret_cast<uint32_t *>(ictx + c->ctx_size);
+    memcpy(sctx, c->arena_v + dctx_off, c->ctx_size);
+    uint32_t max_dci = 1;
+    uint32_t first_ep_idx = c->num_eps;
+
+    for (uint32_t i = 0; i < nifs && c->num_eps < kHidMaxEps; ++i) {
+        if (!ifs[i].ep_addr) continue;
+        uint32_t dci = static_cast<uint32_t>(ifs[i].ep_addr & 0xfu) * 2u + 1u;
+        if (dci > 31) continue;
+        uint32_t idx = c->num_eps++;
+        HidEp *ep = &c->eps[idx];
+        memset(ep, 0, sizeof(*ep));
+        ep->slot = static_cast<uint8_t>(slot);
+        ep->dci = static_cast<uint8_t>(dci);
+        ep->intf = ifs[i].intf;
+        ep->vid = vid;
+        ep->pid = pid;
+        ep->mps = ifs[i].mps;
+        ep->buf = c->arena_v + kHOffEpBuf0 + idx * 64u;
+        ep->buf_phys = c->arena_p + kHOffEpBuf0 + idx * 64u;
+        ring_init(&ep->ring, c->arena_v, c->arena_p, kHOffEpRing0 + idx * 2048u, 32);
+
+        icc[1] |= (1u << dci);
+        if (dci > max_dci) max_dci = dci;
+        uint32_t *epc = reinterpret_cast<uint32_t *>(ictx + (1 + dci) * c->ctx_size);
+        epc[0] = hid_calc_xhci_interval(speed, ifs[i].interval) << 16;
+        epc[1] = (3u << 1) | (7u << 3) | (static_cast<uint32_t>(ep->mps) << 16);
+        uint64_t deq = ep->ring.phys | 1ull;
+        memcpy(&epc[2], &deq, 8);
+        epc[4] = (static_cast<uint32_t>(ep->mps) << 16) | ep->mps;
+    }
+    sctx[0] = (sctx[0] & ~(0x1fu << 27)) | (max_dci << 27);
+    dcache_civac(ictx, 4096);
+    Trb ev = {};
+    if (!hid_cmd(c, c->arena_p + kHOffInCtx, (12u << 10) | (slot << 24), &ev)) {
+        printf("GkX5xUsbHid: CONFIG_EP failed %04x:%04x\n", vid, pid);
+        c->num_eps = first_ep_idx;
+        return;
+    }
+
+    // Fetch HID Report Descriptors, configure Idle/Protocol, and arm each Interrupt IN EP.
+    for (uint32_t idx = first_ep_idx, i = 0; idx < c->num_eps && i < nifs; ++i) {
+        if (!ifs[i].ep_addr) continue;
+        HidEp *ep = &c->eps[idx++];
+        hid_ctrl_xfer(c, slot, 0x21, 0x0a, 0, ep->intf, 0, nullptr); // SET_IDLE(0)
+
+        uint16_t rlen = ifs[i].rdesc_len;
+        if (rlen > 512) rlen = 512;
+        uint8_t rdesc[512] = {};
+        bool got_rdesc = hid_ctrl_xfer(c, slot, 0x81, 0x06, 0x2200, ep->intf, rlen, rdesc);
+        if (got_rdesc) hid_parse_rdesc(ep, rdesc, rlen);
+
+        // Use Boot Protocol ONLY for single-role boot keyboards/mice (preserve multi-collection Huawei 12D1:10B8!).
+        if (ifs[i].subcls == 1 && ifs[i].proto == 1 && !ep->has_mouse && !ep->has_ptp) {
+            if (hid_ctrl_xfer(c, slot, 0x21, 0x0b, 0, ep->intf, 0, nullptr)) ep->mode = 1;
+        } else if (ifs[i].subcls == 1 && ifs[i].proto == 2 && !ep->has_kbd && !ep->has_ptp) {
+            if (hid_ctrl_xfer(c, slot, 0x21, 0x0b, 0, ep->intf, 0, nullptr)) ep->mode = 2;
+        }
+        ep->active = true;
+        printf("GkX5xUsbHid: ARMED %04x:%04x if=%u sc=%u pr=%u ep=0x%02x mps=%u mode=%u rd=%u kbd=%u(id=%u) mou=%u(id=%u) ptp=%u(id=%u)\n",
+               vid, pid, ep->intf, ifs[i].subcls, ifs[i].proto, ifs[i].ep_addr, ep->mps, ep->mode,
+               got_rdesc ? rlen : 0u, ep->has_kbd ? 1u : 0u, ep->kbd_rid,
+               ep->has_mouse ? 1u : 0u, ep->mouse_rid, ep->has_ptp ? 1u : 0u, ep->ptp_rid);
+        hid_arm_ep(c, ep);
+    }
+}
+
+static void hid_scan_ports(HidXhci *c) {
+    if (!c->ready) return;
+    for (uint32_t p = 1; p <= c->max_ports && p < 31; ++p) {
+        uint32_t p_off = 0x400 + (p - 1) * 0x10;
+        uint32_t ps = mmio32(c->op, p_off);
+        if (!(ps & 1u)) {
+            c->enum_port_mask &= ~(1u << p);
+            continue;
+        }
+        if (c->enum_port_mask & (1u << p)) continue;
+        c->enum_port_mask |= (1u << p);
+        if (!(ps & 2u)) {
+            mmio32_w(c->op, p_off, 0x00000210u);
+            for (int i = 0; i < 150; ++i) {
+                ps = mmio32(c->op, p_off);
+                if (!(ps & (1u << 4)) && (ps & 2u)) break;
+                IOSleep(2);
+            }
+            mmio32_w(c->op, p_off, 0x00fe0200u);
+            IOSleep(25);
+            ps = mmio32(c->op, p_off);
+        }
+        if (!(ps & 2u)) {
+            mmio32_w(c->op, p_off, 0x80000200u);
+            for (int i = 0; i < 150; ++i) {
+                ps = mmio32(c->op, p_off);
+                if (!(ps & (1u << 4)) && (ps & 2u)) break;
+                IOSleep(2);
+            }
+            mmio32_w(c->op, p_off, 0x00fe0200u);
+            IOSleep(25);
+            ps = mmio32(c->op, p_off);
+        }
+        if (!(ps & 2u)) continue;
+        uint32_t speed = (ps >> 10) & 0xfu;
+        if (speed >= 4) mmio32_w(c->op, p_off + 0x04, 0);
+        hid_enum_device(c, p, 0, speed, 0, 0, 0);
+    }
+}
+
+static bool hid_init_ctrl(HidXhci *c, uintptr_t phys_base, uint8_t *arena_v) {
+    memset(c, 0, sizeof(*c));
+    c->phys_base = phys_base;
+    c->base = ml_io_map(phys_base, 0xd000);
+    if (!c->base) return false;
+    uint32_t cap0 = mmio32(c->base, 0x00);
+    uint32_t caplen = cap0 & 0xffu;
+    if (cap0 == 0 || cap0 == 0xffffffffu || caplen < 0x20 || caplen > 0x100) {
+        printf("GkX5xUsbHid: skip 0x%lx (cap0=0x%08x)\n", (unsigned long)phys_base, cap0);
+        return false;
+    }
+    uint32_t hcsp1 = mmio32(c->base, 0x04);
+    uint32_t hcsp2 = mmio32(c->base, 0x08);
+    uint32_t hccp1 = mmio32(c->base, 0x10);
+    uint32_t dboff = mmio32(c->base, 0x14) & ~3u;
+    uint32_t rtsoff = mmio32(c->base, 0x18) & ~0x1fu;
+    if (dboff < caplen || dboff >= 0xc000u || rtsoff < caplen || rtsoff >= 0xc000u) return false;
+
+    c->op = c->base + caplen;
+    c->db = c->base + dboff;
+    c->rt = c->base + rtsoff;
+    c->ctx_size = (hccp1 & (1u << 2)) ? 64u : 32u;
+    c->max_slots = hcsp1 & 0xffu;
+    c->max_ports = (hcsp1 >> 24) & 0xffu;
+    c->max_scratch = (((hcsp2 >> 21) & 0x1fu) << 5) | ((hcsp2 >> 27) & 0x1fu);
+
+    c->arena_v = arena_v;
+    c->arena_p = kvtophys(reinterpret_cast<uintptr_t>(arena_v));
+    if (!c->arena_p) return false;
+    for (size_t off = 4096; off < kHidArenaSz; off += 4096) {
+        if (kvtophys(reinterpret_cast<uintptr_t>(arena_v + off)) != c->arena_p + off) return false;
+    }
+    memset(arena_v, 0, kHidArenaSz);
+
+    uint32_t cmd = mmio32(c->op, 0x00);
+    if (cmd & 1u) {
+        mmio32_w(c->op, 0x00, cmd & ~1u);
+        for (int i = 0; i < 50 && !(mmio32(c->op, 0x04) & 1u); ++i) IOSleep(2);
+    }
+    mmio32_w(c->op, 0x00, (1u << 1));
+    for (int i = 0; i < 150; ++i) {
+        if (!(mmio32(c->op, 0x00) & 2u) && !(mmio32(c->op, 0x04) & (1u << 11))) break;
+        IOSleep(2);
+    }
+    mmio32_w(c->op, 0x38, kHidMaxSlots);
+
+    uint64_t *dcbaa = reinterpret_cast<uint64_t *>(arena_v + kHOffDcbaa);
+    if (c->max_scratch > 0) {
+        uint32_t sp_n = c->max_scratch > 20 ? 20 : c->max_scratch;
+        uint64_t *sp_arr = reinterpret_cast<uint64_t *>(arena_v + kHOffSpArr);
+        for (uint32_t i = 0; i < sp_n; ++i) {
+            sp_arr[i] = c->arena_p + kHOffSpPages + static_cast<uint64_t>(i) * 4096ull;
+        }
+        dcbaa[0] = c->arena_p + kHOffSpArr;
+    }
+    mmio64_w(c->op, 0x30, c->arena_p + kHOffDcbaa);
+
+    ring_init(&c->cmd, arena_v, c->arena_p, kHOffCmdRing, 64);
+    mmio64_w(c->op, 0x18, c->cmd.phys | 1ull);
+
+    c->evt_v = reinterpret_cast<Trb *>(arena_v + kHOffEvtRing);
+    c->evt_p = c->arena_p + kHOffEvtRing;
+    c->evt_size = 128;
+    c->evt_deq = 0;
+    c->evt_cycle = 1;
+    ErstEntry *erst = reinterpret_cast<ErstEntry *>(arena_v + kHOffErst);
+    erst[0].base = c->evt_p;
+    erst[0].size = c->evt_size;
+    erst[0].rsvd = 0;
+    dcache_civac(arena_v, kHidArenaSz);
+
+    uintptr_t ir0 = c->rt + 0x20;
+    mmio32_w(ir0, 0x00, 0);
+    mmio32_w(ir0, 0x04, 0);
+    mmio32_w(ir0, 0x08, 1);
+    mmio64_w(ir0, 0x18, c->evt_p);
+    mmio64_w(ir0, 0x10, c->arena_p + kHOffErst);
+
+    mmio32_w(c->op, 0x00, 1u);
+    for (int i = 0; i < 50 && (mmio32(c->op, 0x04) & 1u); ++i) IOSleep(2);
+    IOSleep(200);
+    c->ready = true;
+    printf("GkX5xUsbHid: ctrl @ 0x%lx ready (ports=%u p1=0x%x p2=0x%x)\n",
+           (unsigned long)phys_base, c->max_ports,
+           c->max_ports >= 1 ? mmio32(c->op, 0x400) : 0u,
+           c->max_ports >= 2 ? mmio32(c->op, 0x410) : 0u);
+    hid_scan_ports(c);
+    return true;
+}
+
+static void hid_drain_events(HidXhci *c) {
+    if (!c->ready || !c->num_eps) return;
+    for (int budget = 0; budget < 32; ++budget) {
+        Trb *e = &c->evt_v[c->evt_deq];
+        dcache_civac(e, sizeof(Trb));
+        if ((e->ctrl & 1u) != c->evt_cycle) break;
+        Trb copy = *e;
+        c->evt_deq++;
+        if (c->evt_deq >= c->evt_size) { c->evt_deq = 0; c->evt_cycle ^= 1u; }
+        uint64_t erdp = c->evt_p + static_cast<uint64_t>(c->evt_deq) * sizeof(Trb);
+        mmio64_w(c->rt + 0x20, 0x18, erdp | (1ull << 3));
+
+        uint32_t type = (copy.ctrl >> 10) & 0x3fu;
+        if (type != 32) continue;
+        uint32_t slot = (copy.ctrl >> 24) & 0xffu;
+        uint32_t dci  = (copy.ctrl >> 16) & 0x1fu;
+        uint32_t cc   = (copy.status >> 24) & 0xffu;
+        uint32_t rem  = copy.status & 0xffffffu;
+        for (uint32_t i = 0; i < c->num_eps; ++i) {
+            HidEp *ep = &c->eps[i];
+            if (!ep->active || ep->slot != slot || ep->dci != dci) continue;
+            if (cc == 1 || cc == 13) {
+                uint32_t got = (rem <= ep->mps) ? (ep->mps - rem) : 0u;
+                dcache_civac(ep->buf, ep->mps);
+                if (got > 0) hid_dispatch_report(ep, ep->buf, got);
+                hid_arm_ep(c, ep);
+            } else {
+                printf("GkX5xUsbHid: ep error cc=%u on %04x:%04x if=%u, stopping ep\n",
+                       cc, ep->vid, ep->pid, ep->intf);
+                ep->active = false;
+            }
+            break;
+        }
+    }
+}
+
+static void gkx5x_usb_hid_thread(void *, wait_result_t) {
+    IOSleep(2000);
+    static const uintptr_t kAllBases[3] = { 0x0a400000ul, 0x0a800000ul, 0x0a600000ul };
+    uint32_t nctrl = 0;
+    for (unsigned i = 0; i < 3 && nctrl < 2; ++i) {
+        if (kAllBases[i] == g_xhci_active_phys) continue;
+        if (hid_init_ctrl(&g_hid_xhci[nctrl], kAllBases[i], g_hid_arenas[nctrl])) {
+            nctrl++;
+        }
+    }
+    printf("GkX5xUsbHid: poller running (%u ctrls, eps=[%u,%u])\n",
+           nctrl, g_hid_xhci[0].num_eps, g_hid_xhci[1].num_eps);
+    uint32_t ticks = 0;
+    for (;;) {
+        IOSleep(8);
+        ticks++;
+        for (uint32_t ci = 0; ci < nctrl; ++ci) {
+            hid_drain_events(&g_hid_xhci[ci]);
+        }
+        if ((ticks & 255u) == 0u) {
+            for (uint32_t ci = 0; ci < nctrl; ++ci) {
+                hid_scan_ports(&g_hid_xhci[ci]);
+            }
+        }
+    }
+}
+
 } // namespace
 
 extern "C" volatile uint32_t gkx5x_xhci_io_count = 0;
@@ -1359,6 +2217,12 @@ public:
             thread_t thr = nullptr;
             if (kernel_thread_start(gkx5x_bootlog_flusher, nullptr, &thr) == KERN_SUCCESS) {
                 thread_deallocate(thr);
+            }
+        }
+        {
+            thread_t hthr = nullptr;
+            if (kernel_thread_start(gkx5x_usb_hid_thread, nullptr, &hthr) == KERN_SUCCESS) {
+                thread_deallocate(hthr);
             }
         }
         setProperty("device-type", "Generic");

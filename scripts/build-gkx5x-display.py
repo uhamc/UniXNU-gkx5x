@@ -569,9 +569,9 @@ enum : uint32_t {
     kDispInt = 0xB0015,
     kMaskTouch = 2, kFromEdgeTip = 0x800
 };
-// 48 panel pixels on gkx5x 1600x2560 in normalized IOFixed (0..65536) coordinates.
-static const int32_t kEdgeX = 48 * 65536 / 1600;
-static const int32_t kEdgeY = 48 * 65536 / 2560;
+// 48 panel pixels on gkx5x landscape 2560x1600 in normalized IOFixed (0..65536) coordinates.
+static const int32_t kEdgeX = 48 * 65536 / 2560;
+static const int32_t kEdgeY = 48 * 65536 / 1600;
 static uintptr_t g_vtable_copy[kSlots];
 static uintptr_t g_original_dispatch = 0;
 static bool g_from_edge[kContacts];
@@ -1055,6 +1055,139 @@ public:
 
 OSDefineMetaClassAndStructors(GkX5xHidInput, IOHIDDevice)
 
+// Standard USB HID Keyboard + Consumer Report Descriptor (for real USB keyboards & Huawei 12D1:10B8).
+static const uint8_t kGkX5xUsbKbdReportDesc[] = {
+    // Report 1: 8-byte Boot/Standard USB Keyboard [mod, rsvd, k0..k5]
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01,
+      0x85, 0x01,
+      0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01,
+      0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+      0x75, 0x08, 0x95, 0x01, 0x81, 0x03,
+      0x19, 0x00, 0x29, 0x65, 0x15, 0x00, 0x25, 0x65,
+      0x75, 0x08, 0x95, 0x06, 0x81, 0x00,
+    0xc0,
+    // Report 2: Consumer Control (bit0=Home, bit1=Power, bit2=Vol+, bit3=Vol-, bit4=Mute)
+    0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01,
+      0x85, 0x02,
+      0x05, 0x0c, 0x09, 0x40, 0x09, 0x30, 0x09, 0xe9, 0x09, 0xea, 0x09, 0xe2,
+      0x15, 0x00, 0x25, 0x01,
+      0x75, 0x01, 0x95, 0x05, 0x81, 0x02,
+      0x75, 0x03, 0x95, 0x01, 0x81, 0x03,
+    0xc0
+};
+
+// Standard 5-button Relative Mouse + Wheel Report Descriptor (no Report ID: 4 bytes [btn, dx, dy, wheel]).
+static const uint8_t kGkX5xUsbMouseReportDesc[] = {
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01,
+      0x09, 0x01, 0xa1, 0x00,
+        0x05, 0x09, 0x19, 0x01, 0x29, 0x05,
+        0x15, 0x00, 0x25, 0x01,
+        0x95, 0x05, 0x75, 0x01, 0x81, 0x02,
+        0x95, 0x01, 0x75, 0x03, 0x81, 0x03,
+        0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38,
+        0x15, 0x81, 0x25, 0x7f,
+        0x75, 0x08, 0x95, 0x03, 0x81, 0x06,
+      0xc0,
+    0xc0
+};
+
+class GkX5xUsbHid : public IOHIDDevice {
+    OSDeclareDefaultStructors(GkX5xUsbHid)
+    bool isMouse = false;
+    IOLock *lock = nullptr;
+    volatile uint32_t reportCount = 0;
+
+public:
+    void setMouseMode(bool m) { isMouse = m; }
+
+    bool init(OSDictionary *properties = nullptr) override {
+        return IOHIDDevice::init(properties);
+    }
+
+    bool start(IOService *provider) override {
+        lock = IOLockAlloc();
+        if (!lock) return false;
+        setProperty("Transport", "USB");
+        setProperty("Product", isMouse ? "GkX5x USB Mouse" : "GkX5x USB Keyboard");
+        setProperty("VendorID", static_cast<unsigned long long>(0x12d1u), 32);
+        setProperty("ProductID", static_cast<unsigned long long>(isMouse ? 0x10b9u : 0x10b8u), 32);
+        setProperty("PrimaryUsagePage", static_cast<unsigned long long>(0x01u), 32);
+        setProperty("PrimaryUsage", static_cast<unsigned long long>(isMouse ? 0x02u : 0x06u), 32);
+        setProperty("Built-In", kOSBooleanFalse);
+        setProperty("DisplayIntegrated", kOSBooleanFalse);
+        if (!IOHIDDevice::start(provider)) return false;
+        return true;
+    }
+
+    OSString *newTransportString() const override {
+        return OSString::withCString("USB");
+    }
+
+    OSString *newProductString() const override {
+        return OSString::withCString(isMouse ? "GkX5x USB Mouse" : "GkX5x USB Keyboard");
+    }
+
+    IOReturn newReportDescriptor(IOMemoryDescriptor **descriptor) const override {
+        if (!descriptor) return kIOReturnBadArgument;
+        const uint8_t *desc = isMouse ? kGkX5xUsbMouseReportDesc : kGkX5xUsbKbdReportDesc;
+        const size_t len = isMouse ? sizeof(kGkX5xUsbMouseReportDesc) : sizeof(kGkX5xUsbKbdReportDesc);
+        IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::withBytes(desc, len, kIODirectionNone);
+        if (!buf) return kIOReturnNoMemory;
+        *descriptor = buf;
+        return kIOReturnSuccess;
+    }
+
+    IOReturn postBytes(const uint8_t *bytes, size_t len) {
+        if (!lock || !bytes || !len) return kIOReturnNotReady;
+        IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::withBytes(bytes, len, kIODirectionNone);
+        if (!buf) return kIOReturnNoMemory;
+        IOLockLock(lock);
+        IOReturn rc = handleReport(buf, 0, 0);
+        uint32_t n = reportCount + 1;
+        reportCount = n;
+        IOLockUnlock(lock);
+        buf->release();
+        if (n <= 4 || rc != kIOReturnSuccess) {
+            printf("GkX5xUsbHid(%s): report #%u len=%zu rc=0x%x\n",
+                   isMouse ? "mouse" : "kbd", n, len, (unsigned)rc);
+        }
+        return rc;
+    }
+};
+
+OSDefineMetaClassAndStructors(GkX5xUsbHid, IOHIDDevice)
+
+static GkX5xUsbHid *volatile g_usb_kbd_dev = nullptr;
+static GkX5xUsbHid *volatile g_usb_mouse_dev = nullptr;
+
+extern "C" void gkx5x_hid_post_kbd(const uint8_t rep8[8]) {
+    GkX5xUsbHid *dev = __atomic_load_n(&g_usb_kbd_dev, __ATOMIC_ACQUIRE);
+    if (!dev || !rep8) return;
+    uint8_t buf[9];
+    buf[0] = 1u;
+    memcpy(buf + 1, rep8, 8);
+    dev->postBytes(buf, sizeof(buf));
+}
+
+extern "C" void gkx5x_hid_post_consumer(uint8_t bits) {
+    GkX5xUsbHid *dev = __atomic_load_n(&g_usb_kbd_dev, __ATOMIC_ACQUIRE);
+    if (!dev) return;
+    uint8_t buf[2] = { 2u, static_cast<uint8_t>(bits & 0x1fu) };
+    dev->postBytes(buf, sizeof(buf));
+}
+
+extern "C" void gkx5x_hid_post_mouse(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel) {
+    GkX5xUsbHid *dev = __atomic_load_n(&g_usb_mouse_dev, __ATOMIC_ACQUIRE);
+    if (!dev) return;
+    uint8_t buf[4] = {
+        static_cast<uint8_t>(buttons & 0x1fu),
+        static_cast<uint8_t>(dx),
+        static_cast<uint8_t>(dy),
+        static_cast<uint8_t>(wheel)
+    };
+    dev->postBytes(buf, sizeof(buf));
+}
+
 // Minimal fallback battery power source for SC8180XP (GK-X5X) Phase 1/2
 // (avoids SDM850-specific I2C7 EC and OSM MMIO addresses).
 class GkX5xBattery : public IOPMPowerSource {
@@ -1125,6 +1258,29 @@ extern "C" void gkx5x_hid_input_probe(void) {
     } else {
         printf("GkX5xHID: GkX5xHidInput publish failed (dev=%p)\n", dev);
         if (dev) { dev->detach(resource); dev->release(); }
+    }
+    // Publish dedicated USB Keyboard and USB Mouse IOHIDDevices for real xHCI HID devices.
+    GkX5xUsbHid *ukbd = new GkX5xUsbHid;
+    if (ukbd) {
+        ukbd->setMouseMode(false);
+        if (ukbd->init() && ukbd->attach(resource) && ukbd->start(resource)) {
+            __atomic_store_n(&g_usb_kbd_dev, ukbd, __ATOMIC_RELEASE);
+            printf("GkX5xHID: GkX5xUsbHid (Keyboard) published!\n");
+        } else {
+            ukbd->detach(resource);
+            ukbd->release();
+        }
+    }
+    GkX5xUsbHid *umouse = new GkX5xUsbHid;
+    if (umouse) {
+        umouse->setMouseMode(true);
+        if (umouse->init() && umouse->attach(resource) && umouse->start(resource)) {
+            __atomic_store_n(&g_usb_mouse_dev, umouse, __ATOMIC_RELEASE);
+            printf("GkX5xHID: GkX5xUsbHid (Mouse/Pointer) published!\n");
+        } else {
+            umouse->detach(resource);
+            umouse->release();
+        }
     }
     OSSafeReleaseNULL(resource);
 }
@@ -1441,10 +1597,14 @@ bool native_legacy_gop_mapping_observed(IOService *object, IOMemoryMap *mapping,
     native_legacy_unit_scale_calls = native_legacy_unit_scale_calls + 1;
     native_legacy_unit_scale_status = 1;
     unsigned phase = 0; PE_parse_boot_argn("offline-legacy-phase", &phase, sizeof(phase));
+    unsigned rot = 0; PE_parse_boot_argn("fb-rotate", &rot, sizeof(rot));
+    const bool rotated = (rot == 1 || rot == 3);
     PE_Video video = {};
     if (enabled < 1 || enabled > 3 || phase != 4 || unitScaleChosen || PE_current_console(&video) ||
-        video.v_width != width || video.v_height != height || video.v_rotate ||
-        mapping->getPhysicalAddress() != video.v_baseAddr) return false;
+        video.v_rotate || mapping->getPhysicalAddress() != video.v_baseAddr) return false;
+    const uint32_t expectW = rotated ? static_cast<uint32_t>(video.v_height) : static_cast<uint32_t>(video.v_width);
+    const uint32_t expectH = rotated ? static_cast<uint32_t>(video.v_width) : static_cast<uint32_t>(video.v_height);
+    if (expectW != width || expectH != height) return false;
     unitScaleChosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
     if (!unitScaleChosen || !publishOrMatchWord(unitScaleChosen, "display-scale", enabled, unitScaleAdded) ||
         !publishOrMatchWord(unitScaleChosen, "display-rotation", video.v_rotate, unitRotationAdded)) {
@@ -1656,6 +1816,7 @@ void native_legacy_display_probe(void) {
 
 void gkx5x_pmgr_probe(void);
 void gkx5x_hid_input_probe(void);
+void gkx5x_gpu_probe_boot(void);
 
 void native_legacy_display_late_probe(void) {
     PE_halt_restart = gkx5x_halt_restart;
@@ -1753,9 +1914,11 @@ void native_legacy_display_late_probe(void) {
                     }
                     finishUnitScalePolicy(true);
                     OSSafeReleaseNULL(displayTreeParent);
-                    printf("GkX5xDisplay: GOP %lux%lu published via NativeLegacyDisplay!\n",
+                    printf("GkX5xDisplay: GOP %ux%u (phys %lux%lu) published via NativeLegacyDisplay!\n",
+                           native_legacy_gop_width, native_legacy_gop_height,
                            video.v_width, video.v_height);
                     native_legacy_display_checkpoint();
+                    gkx5x_gpu_probe_boot();
                     return;
                 }
             }
@@ -1798,6 +1961,32 @@ cmd += ['-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-unnecessary-virtual-s
         '-Wno-c99-designator', '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
         '-mgeneral-regs-only', '-I', str(ROOT / '.cache/xnu-work/osfmk')]
 run(cmd, cwd=r['directory'])
+
+# Compile GkX5xGpuProbe.cpp (SC8180XP Adreno 685 Stage 1-3 safe hardware probe)
+gpu_probe_candidates = [
+    ROOT / 'drivers/GkX5xGpuProbe.cpp',
+    ROOT.parent / 'UniXNU-gkx5x/drivers/GkX5xGpuProbe.cpp',
+    ROOT.parents[2] / 'UniXNU-gkx5x/drivers/GkX5xGpuProbe.cpp',
+]
+gpu_probe_cpp = next((p for p in gpu_probe_candidates if p.is_file()), None)
+require(gpu_probe_cpp is not None, 'GkX5xGpuProbe.cpp found')
+gcmd, gargs, gi = [], r['arguments'], 0
+gpu_probe_obj = OUT / 'GkX5xGpuProbe.o'
+while gi < len(gargs):
+    v = gargs[gi]
+    if v == r['file']:
+        gcmd.append(str(gpu_probe_cpp))
+    elif v == '-o':
+        gcmd += ['-o', str(gpu_probe_obj)]
+        gi += 1
+    elif v == '-Xclang' and gi + 1 < len(gargs) and gargs[gi + 1].startswith('-W'):
+        gi += 1
+    elif not v.startswith('-W'):
+        gcmd.append(v)
+    gi += 1
+gcmd += ['-Wall', '-Wextra', '-Wno-unused-parameter', '-mgeneral-regs-only',
+         '-I', str(ROOT / '.cache/xnu-work/osfmk')]
+run(gcmd, cwd=r['directory'])
 
 # Compile GkX5xProcProbe.c using XNU's osfmk startup.o.json recipe
 proc_c = OUT / 'GkX5xProcProbe.c'
@@ -2231,7 +2420,7 @@ run(pcmd, cwd=pr['directory'])
 archive = OUT / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
 ar_cmd = ['xcrun', 'ar'] if shutil.which('xcrun') else [shutil.which('llvm-ar') or shutil.which('ar') or 'ar']
-run([*ar_cmd, 'rcs', archive, late, pmgr_late, hid_late, OUT / 'original-bindings.o', probe_obj, proc_obj, gop_late, keyevents_late])
+run([*ar_cmd, 'rcs', archive, late, pmgr_late, hid_late, OUT / 'original-bindings.o', probe_obj, gpu_probe_obj, proc_obj, gop_late, keyevents_late])
 
 sources = [
     ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp',
