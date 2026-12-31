@@ -1998,60 +1998,8 @@ cmd += ['-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-unnecessary-virtual-s
         '-mgeneral-regs-only', '-I', str(ROOT / '.cache/xnu-work/osfmk')]
 run(cmd, cwd=r['directory'])
 
-# Generate GkX5xA685Fw.h out-of-tree in OUT (embeds local a640_gmu.bin / a630_sqe.fw / qcdxkmsuc8180.mbn when present; stubs on CI)
-def _find_local_fw(rels):
-    for base in (ROOT, ROOT.parent / 'UniXNU-gkx5x', ROOT.parents[2] / 'UniXNU-gkx5x', ROOT.parents[3] / 'local-firmware-backup'):
-        for rel in rels:
-            p = base / rel
-            if p.is_file():
-                return p
-    return None
-
-def _emit_fw_array(macro, varname, path):
-    if path is None:
-        return [f'#define {macro} 0', f'static const uint8_t {varname}[4] = {{0, 0, 0, 0}};']
-    data = path.read_bytes()
-    lines = [f'#define {macro} 1', f'static const uint8_t {varname}[{len(data)}] = {{']
-    for off in range(0, len(data), 16):
-        lines.append('    ' + ', '.join(f'0x{b:02x}' for b in data[off:off + 16]) + ',')
-    lines.append('};')
-    return lines
-
-fw_gmu = _find_local_fw(['firmware/a640_gmu.bin', 'qcom/a640_gmu.bin', 'a640_gmu.bin'])
-fw_sqe = _find_local_fw(['firmware/a630_sqe.fw', 'qcom/a630_sqe.fw', 'a630_sqe.fw'])
-fw_zap = _find_local_fw(['firmware/qcdxkmsuc8180.mbn', 'qcdxkmsuc8180.mbn'])
-fw_lines = ['#pragma once', '#include <stdint.h>']
-fw_lines += _emit_fw_array('GKX5X_HAVE_A640_GMU_FW', 'kGkX5xA640GmuFw', fw_gmu)
-fw_lines += _emit_fw_array('GKX5X_HAVE_A630_SQE_FW', 'kGkX5xA630SqeFw', fw_sqe)
-fw_lines += _emit_fw_array('GKX5X_HAVE_A685_ZAP_FW', 'kGkX5xA685ZapFw', fw_zap)
-(OUT / 'GkX5xA685Fw.h').write_text('\n'.join(fw_lines) + '\n')
-print(f'gkx5x gpu fw: gmu={int(fw_gmu is not None)} sqe={int(fw_sqe is not None)} zap={int(fw_zap is not None)}')
-
-# Compile GkX5xGpuProbe.cpp (SC8180XP Adreno 685 Stage 1-6 bring-up)
-gpu_probe_candidates = [
-    ROOT / 'drivers/GkX5xGpuProbe.cpp',
-    ROOT.parent / 'UniXNU-gkx5x/drivers/GkX5xGpuProbe.cpp',
-    ROOT.parents[2] / 'UniXNU-gkx5x/drivers/GkX5xGpuProbe.cpp',
-]
-gpu_probe_cpp = next((p for p in gpu_probe_candidates if p.is_file()), None)
-require(gpu_probe_cpp is not None, 'GkX5xGpuProbe.cpp found')
-gcmd, gargs, gi = [], r['arguments'], 0
-gpu_probe_obj = OUT / 'GkX5xGpuProbe.o'
-while gi < len(gargs):
-    v = gargs[gi]
-    if v == r['file']:
-        gcmd.append(str(gpu_probe_cpp))
-    elif v == '-o':
-        gcmd += ['-o', str(gpu_probe_obj)]
-        gi += 1
-    elif v == '-Xclang' and gi + 1 < len(gargs) and gargs[gi + 1].startswith('-W'):
-        gi += 1
-    elif not v.startswith('-W'):
-        gcmd.append(v)
-    gi += 1
-gcmd += ['-Wall', '-Wextra', '-Wno-unused-parameter', '-mgeneral-regs-only',
-         '-I', str(OUT), '-I', str(ROOT / '.cache/xnu-work/osfmk')]
-run(gcmd, cwd=r['directory'])
+# Note: GkX5xGpuProbe.cpp and GkX5xA685Fw.h are now built by scripts/build-gkx5x-adreno685.py
+# into build/adreno740/libAdreno740.a (CONFIG_XNU_NATIVE_ADRENO=y).
 
 # Compile GkX5xProcProbe.c using XNU's osfmk startup.o.json recipe
 proc_c = OUT / 'GkX5xProcProbe.c'
@@ -2485,7 +2433,7 @@ run(pcmd, cwd=pr['directory'])
 archive = OUT / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
 ar_cmd = ['xcrun', 'ar'] if shutil.which('xcrun') else [shutil.which('llvm-ar') or shutil.which('ar') or 'ar']
-run([*ar_cmd, 'rcs', archive, late, pmgr_late, hid_late, OUT / 'original-bindings.o', probe_obj, gpu_probe_obj, proc_obj, gop_late, keyevents_late])
+run([*ar_cmd, 'rcs', archive, late, pmgr_late, hid_late, OUT / 'original-bindings.o', probe_obj, proc_obj, gop_late, keyevents_late])
 
 sources = [
     ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp',

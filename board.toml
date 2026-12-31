@@ -33,7 +33,7 @@ archives = [
   "build-libpthread-kernel.py",
   "build-gkx5x-shim.py",
   "build-gkx5x-display.py",
-  # Phase 3: port build-gkx5x-adreno685.py (GPU @ 0x02c00000, GMU @ 0x02c6a000)
+  "build-gkx5x-adreno685.py",
 ]
 
 [kernel.prelink]
