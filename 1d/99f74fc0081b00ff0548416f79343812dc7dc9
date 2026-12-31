@@ -1,0 +1,16 @@
+drivers/GkX5xGpuProbe.cpp
+  h_e156cffd000999 24-28,620-627,630-631,635-637,642-643,651-652,670-672,677-680,710-712,728,730,733-734,788-790,804,861,887
+scripts/build-gkx5x-shim.py
+  h_e156cffd000999 2169-2179
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.16",
+  "base_commit_sha": "1d99f74fc0081b00ff0548416f79343812dc7dc9",
+  "prompts": {},
+  "humans": {
+    "h_e156cffd000999": {
+      "author": "uhamc <uhamc@foxmail.com>"
+    }
+  }
+}
