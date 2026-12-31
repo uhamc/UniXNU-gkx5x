@@ -2,8 +2,18 @@
 
 HUAWEI MateBook E Go (`gkx5x` / `GK-X5X`, Qualcomm Snapdragon 8cx Gen 2 / `SC8180XP`) UniXNU device repository.
 
-> **Status**: Phase 1 bring-up scaffold (derived from `hacksynth/UniXNU-planck` for HUAWEI MateBook E 2019 / `SDM850`).  
+> **Status**: **Phase 2 Desktop Booted on Real Hardware** (iPadOS 17.7.11 `21H461` SpringBoard Home Screen live on MateBook E Go via USB-C APFS + GOP Display); Phase 2.5 (Landscape + USB HID) & Phase 3 (Adreno 685 GPU) in progress.  
 > **Target OS**: iPadOS 17.7.11 (`21H461`, `iPad7,1`, native non-PAC `arm64`).
+
+## Bring-Up Milestones
+
+| Phase | Milestone | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| **Phase 1** | UEFI Memmap, Live MDP `VIG0` GOP (`0x80600000`), 8-Core PSCI SMP, GICv3, Timer `INTID 19`, USB-C xHCI Block Driver | ✅ Verified on HW | `owned=0x17b000000`, `panic=0x27b760000`, 8/8 cores online, `0.83 ms`/4K USB read (`25.6 MB/s`) |
+| **Phase 2** | Full iPadOS 17.7.11 (`21H461`) `OS` + `SystemOS` + `Data` APFS Mount, `NativeLegacyDisplay`, `SpringBoard` Live Desktop | ✅ Verified on HW | Booted directly to iPadOS Home Screen from external USB-C drive (internal Windows NVMe untouched) |
+| **Phase 2.5** | Landscape Rotation (`fb-rotate=1`, `2560×1600`) & Real USB HID Keyboard / Mouse / HUAWEI `12D1:10B8` Touchpad | 🚧 Testing on HW | 32×32 tiled rotation + `GkX5xUsbHid` (`IOHIDDevice`) + multi-controller xHCI HID poller |
+| **Phase 3** | Qualcomm Adreno 685 (`0x02c00000`) GPU + GMU + SMMU + Metal / Turnip Hardware Acceleration | 🚧 Stage 1–3 Probe | `GkX5xGpuProbe` (`gkx5x-gpu=1..3`) reading SC8180XP `GCC` / `GPUCC` / `cmd-db` (`0x85f20000`) / `SMMU` (`0x02ca0000`) |
+| **Phase 4** | Internal PCIe NVMe SSD (SM2262), Wi-Fi (`QCA639x`), Audio, Battery/EC & Himax SPI Touch | 📋 Planned | Keep USB-C boot until PCIe/NVMe & dual-boot are fully validated |
 
 ## Hardware Summary (Measured on Device)
 
@@ -33,12 +43,13 @@ HUAWEI MateBook E Go (`gkx5x` / `GK-X5X`, Qualcomm Snapdragon 8cx Gen 2 / `SC818
 
 ## Generate First-Boot ADT
 
-Before enabling full memory ownership or panic log reservation, measure the actual UEFI memory map on hardware via `DarwinBoot` and adjust `--owned-memory-size` and `--panic-log-address`:
+Measured GK-X5X UEFI memory map values (`owned=0x17b000000`, `panic=0x27b760000`, live MDP `VIG0` framebuffer `0x80600000` `1600×2560` stride `6400`):
 
 ```sh
 python3 scripts/make-gkx5x-adt.py \
   --dram-size 0x200000000 \
-  --owned-memory-size 0x17c800000 \
+  --owned-memory-size 0x17b000000 \
+  --panic-log-address 0x27b760000 \
   --cpu-regs 0,0x100,0x200,0x300,0x400,0x500,0x600,0x700 \
   --ipad-identity --psci-method smc \
   --output out/kernel.macho.adt
